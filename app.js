@@ -120,16 +120,53 @@
     hipL: 'Left hip', knL: 'Left knee', anL: 'Left ankle',
     hipR: 'Right hip', knR: 'Right knee', anR: 'Right ankle'
   };
-  var OUTFITS = { shirt: 'Shirt and trousers', jacket: 'Jacket and trousers', dress: 'Dress' };
-  var DEFAULT_LOOK = { outfit: 'shirt', bottom: '#2f3a4f', skin: '#f1c27d', hair: '#2a1d14' };
+  var OUTFITS = {
+    shirt: 'Shirt and trousers', jacket: 'Jacket and trousers', dress: 'Dress',
+    school: 'School uniform', hoodie: 'Hoodie and jeans', kimono: 'Kimono robe', coat: 'Fantasy coat'
+  };
+  var DEFAULT_LOOK = { style: 'realistic', outfit: 'shirt', bottom: '#2f3a4f', skin: '#f1c27d', hair: '#2a1d14' };
 
   function lathe(pts, seg) {
     return new THREE.LatheGeometry(pts.map(function (p) { return new THREE.Vector2(p[0], p[1]); }), seg || 32);
   }
+  // Anime head: a slightly larger round head on the same neck and joints. Big eyes with iris and
+  // highlight, a small nose, soft lips, blush, and layered hair (back section, cap, bangs, side locks).
+  function buildAnimeHead(head, skin, hairM) {
+    var iris = std(0x2a6fa8, 0.25), pupil = std(0x0a0a0c, 0.3), white = std(0xffffff, 0.2);
+    var lash = std(0x14110e, 0.4), lip = std(0xd9616f, 0.5), blush = std(0xf08a95, 0.8);
+    add(head, new THREE.SphereGeometry(0.13, 40, 30), skin, 0, 0.12, 0).scale.set(1, 1.04, 0.96);
+    add(head, new THREE.SphereGeometry(0.135, 32, 24), hairM, 0, 0.11, -0.03).scale.set(1, 1.25, 0.9);
+    add(head, new THREE.SphereGeometry(0.139, 40, 24, 0, Math.PI * 2, 0, Math.PI * 0.5), hairM, 0, 0.13, 0);
+    [-0.08, -0.027, 0.027, 0.08].forEach(function (x) {
+      add(head, new THREE.SphereGeometry(0.05, 16, 12), hairM, x, 0.168, 0.1, -0.35, 0, -x * 3).scale.set(1, 0.5, 0.45);
+    });
+    [-1, 1].forEach(function (s) {
+      add(head, capsule(0.03, 0.12), hairM, s * 0.12, 0.02, 0.03, 0, 0, s * -0.15);
+      var ex = s * 0.048, ey = 0.1;
+      add(head, new THREE.SphereGeometry(0.032, 24, 18), white, ex, ey, 0.1).scale.set(1, 1.2, 0.7);
+      add(head, new THREE.SphereGeometry(0.024, 24, 18), iris, ex, ey - 0.002, 0.114);
+      add(head, new THREE.SphereGeometry(0.012, 16, 12), pupil, ex, ey - 0.002, 0.131);
+      add(head, new THREE.SphereGeometry(0.0045, 8, 6), white, ex + s * 0.008, ey + 0.008, 0.142);
+      add(head, new THREE.SphereGeometry(0.034, 20, 12), lash, ex, ey + 0.031, 0.105).scale.set(1.1, 0.2, 0.6);
+      add(head, bevelBox(0.055, 0.012, 0.012, 0.004), hairM, s * 0.05, 0.163, 0.112, 0, 0, s * -0.1);
+      add(head, new THREE.SphereGeometry(0.028, 14, 10), skin, s * 0.126, 0.11, 0).scale.set(0.45, 1, 0.8);
+      add(head, new THREE.SphereGeometry(0.018, 14, 10), blush, s * 0.085, 0.07, 0.09).scale.set(1.3, 0.6, 0.35);
+    });
+    add(head, new THREE.SphereGeometry(0.011, 12, 10), skin, 0, 0.082, 0.13).scale.set(1, 0.9, 0.6);
+    add(head, new THREE.SphereGeometry(0.016, 16, 12), lip, 0, 0.052, 0.12).scale.set(1.9, 0.55, 0.5);
+  }
+
   function buildPerson(g, main, obj) {
     var look = (obj && obj.look) || DEFAULT_LOOK;
-    var dress = look.outfit === 'dress';
-    var jacket = look.outfit === 'jacket';
+    var anime = look.style === 'anime';
+    var outfit = look.outfit;
+    var dress = outfit === 'dress';
+    var jacket = outfit === 'jacket';
+    var school = outfit === 'school';
+    var hoodie = outfit === 'hoodie';
+    var kimono = outfit === 'kimono';
+    var coat = outfit === 'coat';
+    var layered = jacket || school || coat;
     var skin = std(look.skin, 0.7), hairM = std(look.hair, 0.9);
     var bottom = std(look.bottom, 0.8), shoe = std(0x1b1d22, 0.6);
     var shirt = std(0xf4f4f4, 0.8), eyeW = std(0xffffff, 0.3), eyeD = std(0x14110e, 0.3);
@@ -145,25 +182,53 @@
     // torso: a smooth lathe, hips at the bottom, chest and shoulders at the top
     var spine = joint('spine', 0, 1.0, 0);
     var torsoPts = [[0.001, 0], [0.13, 0], [0.14, 0.06], [0.125, 0.2], [0.15, 0.34], [0.16, 0.4], [0.13, 0.47], [0.075, 0.5], [0.001, 0.5]];
-    add(spine, lathe(torsoPts), jacket ? shirt : main).scale.set(1, 1, 0.74);
-    if (jacket) {
-      add(spine, lathe(torsoPts), main).scale.set(1.12, 1.04, 0.86);
-    }
+    var base = add(spine, lathe(torsoPts), layered ? shirt : main);
+    base.scale.set(1, 1, 0.74);
+    if (hoodie) base.scale.set(1.08, 1.03, 0.8);
+    if (layered) add(spine, lathe(torsoPts), main).scale.set(1.12, 1.04, 0.86);
     if (dress) {
       var skirt = add(spine, lathe([[0.15, 0.04], [0.17, -0.15], [0.23, -0.36], [0.28, -0.52]], 40), main);
       skirt.material.side = THREE.DoubleSide;
       skirt.scale.set(1, 1, 0.8);
     }
+    if (school) {
+      // white shirt front, bow in the trouser colour, pleated skirt to the knee
+      add(spine, bevelBox(0.08, 0.14, 0.02, 0.01), shirt, 0, 0.36, 0.142);
+      add(spine, bevelBox(0.04, 0.1, 0.02, 0.008), bottom, 0, 0.3, 0.15);
+      var pleat = add(spine, lathe([[0.15, 0.04], [0.165, -0.12], [0.2, -0.26], [0.21, -0.28]], 40), bottom);
+      pleat.material.side = THREE.DoubleSide;
+      pleat.scale.set(1, 1, 0.85);
+    }
+    if (hoodie) {
+      add(spine, new THREE.SphereGeometry(0.13, 24, 16), main, 0, 0.6, -0.07).scale.set(1, 0.8, 0.85);
+      add(spine, bevelBox(0.2, 0.08, 0.02, 0.02), main, 0, 0.14, 0.112);
+    }
+    if (coat) {
+      add(spine, new THREE.CylinderGeometry(0.1, 0.12, 0.12, 32, 1, true), main, 0, 0.5, 0).material.side = THREE.DoubleSide;
+      add(spine, new THREE.CylinderGeometry(0.15, 0.15, 0.05, 40), bottom, 0, 0.19, 0).scale.set(1, 1, 0.86);
+      var coatSkirt = add(spine, lathe([[0.15, 0.04], [0.2, -0.2], [0.27, -0.5], [0.3, -0.62]], 40), main);
+      coatSkirt.material.side = THREE.DoubleSide;
+    }
+    if (kimono) {
+      // long robe with a wide sash in the trouser colour
+      var robe = add(spine, lathe([[0.15, 0.04], [0.19, -0.3], [0.26, -0.7], [0.31, -0.95]], 40), main);
+      robe.material.side = THREE.DoubleSide;
+      add(spine, new THREE.CylinderGeometry(0.16, 0.17, 0.12, 40), bottom, 0, 0.14, 0).scale.set(1, 1, 0.74);
+    }
     // neck and head (head has skin, hair, eyes)
     var neck = joint('neck', 0, 0.5, 0, spine);
     add(neck, capsule(0.05, 0.06), skin, 0, 0.04, 0);
     var head = joint('head', 0, 0.1, 0, neck);
-    add(head, new THREE.SphereGeometry(0.115, 32, 24), skin, 0, 0.11, 0);
-    add(head, new THREE.SphereGeometry(0.122, 32, 16, 0, Math.PI * 2, 0, Math.PI * 0.5), hairM, 0, 0.15, 0);
-    [-1, 1].forEach(function (s) {
-      add(head, new THREE.SphereGeometry(0.02, 16, 12), eyeW, s * 0.042, 0.1, 0.1);
-      add(head, new THREE.SphereGeometry(0.01, 12, 10), eyeD, s * 0.042, 0.1, 0.118);
-    });
+    if (anime) {
+      buildAnimeHead(head, skin, hairM);
+    } else {
+      add(head, new THREE.SphereGeometry(0.115, 32, 24), skin, 0, 0.11, 0);
+      add(head, new THREE.SphereGeometry(0.122, 32, 16, 0, Math.PI * 2, 0, Math.PI * 0.5), hairM, 0, 0.15, 0);
+      [-1, 1].forEach(function (s) {
+        add(head, new THREE.SphereGeometry(0.02, 16, 12), eyeW, s * 0.042, 0.1, 0.1);
+        add(head, new THREE.SphereGeometry(0.01, 12, 10), eyeD, s * 0.042, 0.1, 0.118);
+      });
+    }
     // arms: shoulder, elbow, wrist, hand with fingers and thumb
     [-1, 1].forEach(function (s) {
       var side = s < 0 ? 'L' : 'R';
@@ -179,7 +244,7 @@
       add(wr, capsule(0.017, 0.04), skin, s * 0.05, -0.1, 0.01, 0, 0, s * 0.6);
     });
     // legs: hip, knee, ankle and shoe (dress wearers show skin below the skirt)
-    var legMat = dress ? skin : bottom;
+    var legMat = (dress || school) ? skin : (kimono ? main : bottom);
     [-1, 1].forEach(function (s) {
       var side = s < 0 ? 'L' : 'R';
       var hip = joint('hip' + side, s * 0.11, 0.95, 0, g);
@@ -443,6 +508,7 @@
   function normLook(v) {
     v = v || {};
     return {
+      style: v.style === 'anime' ? 'anime' : 'realistic',
       outfit: OUTFITS[v.outfit] ? v.outfit : DEFAULT_LOOK.outfit,
       bottom: colorOr(v.bottom, DEFAULT_LOOK.bottom),
       skin: colorOr(v.skin, DEFAULT_LOOK.skin),
@@ -1316,7 +1382,7 @@
   });
 
   // ---------- character look and joints ----------
-  var pOutfit = $('pOutfit'), pBottom = $('pBottom'), pSkin = $('pSkin'), pHair = $('pHair');
+  var pStyle = $('pStyle'), pOutfit = $('pOutfit'), pBottom = $('pBottom'), pSkin = $('pSkin'), pHair = $('pHair');
   var pJoint = $('pJoint'), pJx = $('pJx'), pJy = $('pJy'), pJz = $('pJz');
   var jointSliders = [pJx, pJy, pJz];
   function fillJointSelect() {
@@ -1332,6 +1398,7 @@
     var obj = getSel();
     if (!obj || obj.type !== 'character') return;
     fillJointSelect();
+    pStyle.value = obj.look.style;
     pOutfit.value = obj.look.outfit;
     pBottom.value = obj.look.bottom;
     pSkin.value = obj.look.skin;
@@ -1374,6 +1441,14 @@
     obj.look.outfit = pOutfit.value;
     rebuildObj(obj);
     setStatus('Clothes changed.');
+  });
+  pStyle.addEventListener('change', function () {
+    var obj = getSel();
+    if (!obj || obj.type !== 'character') return;
+    commit(null);
+    obj.look.style = pStyle.value === 'anime' ? 'anime' : 'realistic';
+    rebuildObj(obj);
+    setStatus(obj.look.style === 'anime' ? 'Anime style on.' : 'Realistic style on.');
   });
   [pBottom, pSkin, pHair].forEach(function (inp) {
     inp.addEventListener('change', function () {
