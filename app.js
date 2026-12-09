@@ -13,7 +13,7 @@
   function clamp(v, a, b) { return Math.min(b, Math.max(a, v)); }
   function lerp(a, b, u) { return a + (b - a) * u; }
   function lerpArr(a, b, u) { return [lerp(a[0], b[0], u), lerp(a[1], b[1], u), lerp(a[2], b[2], u)]; }
-  function deepCopy(v) { return JSON.parse(JSON.stringify(v)); }
+  function deepCopy(v) { return v === undefined ? undefined : JSON.parse(JSON.stringify(v)); }
   function num(v, d) { var n = parseFloat(v); return isFinite(n) ? n : d; }
   function r3(v) { return Math.round(v * 1000) / 1000; }
   function vec(a, d) {
@@ -46,7 +46,7 @@
       return 1 + c3 * Math.pow(x - 1, 3) + c1 * Math.pow(x - 1, 2);
     }
   };
-  var PRESETS = { none: 'None', idle: 'Idle', walk: 'Walk', wave: 'Wave', jump: 'Jump', spin: 'Spin' };
+  var PRESETS = { none: 'Stand still', idle: 'Idle', walk: 'Walk', run: 'Run', wave: 'Wave', point: 'Point', sit: 'Sit', jump: 'Jump', armsup: 'Arms up', spin: 'Spin' };
   var PALETTES = {
     warm: { label: 'Warm', colors: ['#ff7a59', '#ffb347', '#ffd166', '#ef476f', '#8c2f39'] },
     cool: { label: 'Cool', colors: ['#4fb3ff', '#06d6a0', '#118ab2', '#073b4c', '#caf0f8'] },
@@ -111,9 +111,29 @@
     });
   }
 
-  function buildPerson(g, main) {
-    var skin = std(0xf1c27d, 0.7), pants = std(0x2f3a4f, 0.8);
-    var shoe = std(0x1b1d22, 0.6), hair = std(0x2a1d14, 0.9);
+  // ---------- human character: joints, clothes and poses ----------
+  var JOINTS = ['spine', 'neck', 'head', 'shL', 'elL', 'wrL', 'shR', 'elR', 'wrR', 'hipL', 'knL', 'anL', 'hipR', 'knR', 'anR'];
+  var JOINT_LABELS = {
+    spine: 'Torso bend', neck: 'Neck', head: 'Head',
+    shL: 'Left shoulder', elL: 'Left elbow', wrL: 'Left wrist',
+    shR: 'Right shoulder', elR: 'Right elbow', wrR: 'Right wrist',
+    hipL: 'Left hip', knL: 'Left knee', anL: 'Left ankle',
+    hipR: 'Right hip', knR: 'Right knee', anR: 'Right ankle'
+  };
+  var OUTFITS = { shirt: 'Shirt and trousers', jacket: 'Jacket and trousers', dress: 'Dress' };
+  var DEFAULT_LOOK = { outfit: 'shirt', bottom: '#2f3a4f', skin: '#f1c27d', hair: '#2a1d14' };
+
+  function lathe(pts, seg) {
+    return new THREE.LatheGeometry(pts.map(function (p) { return new THREE.Vector2(p[0], p[1]); }), seg || 32);
+  }
+  function buildPerson(g, main, obj) {
+    var look = (obj && obj.look) || DEFAULT_LOOK;
+    var dress = look.outfit === 'dress';
+    var jacket = look.outfit === 'jacket';
+    var skin = std(look.skin, 0.7), hairM = std(look.hair, 0.9);
+    var bottom = std(look.bottom, 0.8), shoe = std(0x1b1d22, 0.6);
+    var shirt = std(0xf4f4f4, 0.8), eyeW = std(0xffffff, 0.3), eyeD = std(0x14110e, 0.3);
+    var sleeve = dress ? skin : main;
     var J = {};
     function joint(name, x, y, z, parent) {
       var p = new THREE.Group();
@@ -122,31 +142,53 @@
       J[name] = p;
       return p;
     }
-    // torso and neck
-    add(g, capsule(0.19, 0.3), main, 0, 1.32, 0).scale.set(1.25, 1, 0.8);
-    add(g, new THREE.CylinderGeometry(0.06, 0.06, 0.12, 16), skin, 0, 1.68, 0);
-    // legs: hip joint, knee joint, shoe
-    ['L', 'R'].forEach(function (side) {
-      var sx = side === 'L' ? -0.11 : 0.11;
-      var hip = joint('hip' + side, sx, 0.98, 0);
-      add(hip, capsule(0.085, 0.26), pants, 0, -0.215, 0);
-      var knee = joint('knee' + side, 0, -0.43, 0, hip);
-      add(knee, capsule(0.075, 0.26), pants, 0, -0.205, 0);
-      add(knee, bevelBox(0.16, 0.1, 0.3, 0.03), shoe, 0, -0.42, 0.04);
+    // torso: a smooth lathe, hips at the bottom, chest and shoulders at the top
+    var spine = joint('spine', 0, 1.0, 0);
+    var torsoPts = [[0.001, 0], [0.13, 0], [0.14, 0.06], [0.125, 0.2], [0.15, 0.34], [0.16, 0.4], [0.13, 0.47], [0.075, 0.5], [0.001, 0.5]];
+    add(spine, lathe(torsoPts), jacket ? shirt : main).scale.set(1, 1, 0.74);
+    if (jacket) {
+      add(spine, lathe(torsoPts), main).scale.set(1.12, 1.04, 0.86);
+    }
+    if (dress) {
+      var skirt = add(spine, lathe([[0.15, 0.04], [0.17, -0.15], [0.23, -0.36], [0.28, -0.52]], 40), main);
+      skirt.material.side = THREE.DoubleSide;
+      skirt.scale.set(1, 1, 0.8);
+    }
+    // neck and head (head has skin, hair, eyes)
+    var neck = joint('neck', 0, 0.5, 0, spine);
+    add(neck, capsule(0.05, 0.06), skin, 0, 0.04, 0);
+    var head = joint('head', 0, 0.1, 0, neck);
+    add(head, new THREE.SphereGeometry(0.115, 32, 24), skin, 0, 0.11, 0);
+    add(head, new THREE.SphereGeometry(0.122, 32, 16, 0, Math.PI * 2, 0, Math.PI * 0.5), hairM, 0, 0.15, 0);
+    [-1, 1].forEach(function (s) {
+      add(head, new THREE.SphereGeometry(0.02, 16, 12), eyeW, s * 0.042, 0.1, 0.1);
+      add(head, new THREE.SphereGeometry(0.01, 12, 10), eyeD, s * 0.042, 0.1, 0.118);
     });
-    // arms: shoulder joint, elbow joint, hand
-    ['L', 'R'].forEach(function (side) {
-      var sx = side === 'L' ? -0.29 : 0.29;
-      var sh = joint('sh' + side, sx, 1.5, 0);
-      add(sh, capsule(0.065, 0.2), main, 0, -0.165, 0);
-      var el = joint('el' + side, 0, -0.33, 0, sh);
-      add(el, capsule(0.058, 0.2), main, 0, -0.165, 0);
-      add(el, new THREE.SphereGeometry(0.07, 16, 12), skin, 0, -0.36, 0);
+    // arms: shoulder, elbow, wrist, hand with fingers and thumb
+    [-1, 1].forEach(function (s) {
+      var side = s < 0 ? 'L' : 'R';
+      var sh = joint('sh' + side, s * 0.2, 0.44, 0, spine);
+      add(sh, capsule(0.052, 0.186), sleeve, 0, -0.145, 0);
+      var el = joint('el' + side, 0, -0.29, 0, sh);
+      add(el, capsule(0.045, 0.18), sleeve, 0, -0.135, 0);
+      var wr = joint('wr' + side, 0, -0.27, 0, el);
+      add(wr, bevelBox(0.085, 0.14, 0.035, 0.015), skin, 0, -0.07, 0);
+      [-0.03, -0.01, 0.01, 0.03].forEach(function (fx) {
+        add(wr, capsule(0.016, 0.05), skin, fx, -0.19, 0);
+      });
+      add(wr, capsule(0.017, 0.04), skin, s * 0.05, -0.1, 0.01, 0, 0, s * 0.6);
     });
-    // head with hair
-    var head = joint('head', 0, 1.66, 0);
-    add(head, new THREE.SphereGeometry(0.17, 32, 24), skin, 0, 0.15, 0);
-    add(head, new THREE.SphereGeometry(0.178, 32, 16, 0, Math.PI * 2, 0, Math.PI * 0.5), hair, 0, 0.16, 0);
+    // legs: hip, knee, ankle and shoe (dress wearers show skin below the skirt)
+    var legMat = dress ? skin : bottom;
+    [-1, 1].forEach(function (s) {
+      var side = s < 0 ? 'L' : 'R';
+      var hip = joint('hip' + side, s * 0.11, 0.95, 0, g);
+      add(hip, capsule(0.085, 0.28), legMat, 0, -0.225, 0);
+      var kn = joint('kn' + side, 0, -0.45, 0, hip);
+      add(kn, capsule(0.065, 0.3), legMat, 0, -0.215, 0);
+      var an = joint('an' + side, 0, -0.43, 0, kn);
+      add(an, bevelBox(0.13, 0.1, 0.26, 0.03), shoe, 0, -0.05, 0.05);
+    });
     g.userData.joints = J;
   }
 
@@ -377,7 +419,7 @@
     g.userData.objId = obj.id;
     var main = new THREE.MeshStandardMaterial({ color: obj.color });
     g.userData.main = main;
-    LIB[obj.type].build(g, main);
+    LIB[obj.type].build(g, main, obj);
     ground(g);
     shadowify(g);
     obj.group = g;
@@ -397,6 +439,42 @@
     return { p: [(n % 5) * 1.5 - 3, 0, Math.floor(n / 5) * 1.5], r: [0, 0, 0], s: [1, 1, 1] };
   }
 
+  function colorOr(v, d) { return typeof v === 'string' && /^#[0-9a-fA-F]{6}$/.test(v) ? v.toLowerCase() : d; }
+  function normLook(v) {
+    v = v || {};
+    return {
+      outfit: OUTFITS[v.outfit] ? v.outfit : DEFAULT_LOOK.outfit,
+      bottom: colorOr(v.bottom, DEFAULT_LOOK.bottom),
+      skin: colorOr(v.skin, DEFAULT_LOOK.skin),
+      hair: colorOr(v.hair, DEFAULT_LOOK.hair)
+    };
+  }
+  function normAngles(a) {
+    if (!Array.isArray(a) || a.length !== 3) return null;
+    return a.map(function (x) { return clamp(isFinite(Number(x)) ? Number(x) : 0, -180, 180); });
+  }
+  function normTweaks(t) {
+    var out = {};
+    if (!t || typeof t !== 'object') return out;
+    JOINTS.forEach(function (j) { var a = normAngles(t[j]); if (a) out[j] = a; });
+    return out;
+  }
+  function normJKeys(jk) {
+    var out = {};
+    if (!jk || typeof jk !== 'object') return out;
+    JOINTS.forEach(function (j) {
+      if (!Array.isArray(jk[j])) return;
+      var list = [];
+      jk[j].forEach(function (k) {
+        var r = k && normAngles(k.r);
+        if (!r || !isFinite(Number(k.fr))) return;
+        upsertKey(list, { fr: Math.max(0, Math.round(Number(k.fr))), r: r, ease: EASE[k.ease] ? k.ease : 'linear' });
+      });
+      if (list.length) out[j] = list;
+    });
+    return out;
+  }
+
   function addObject(type, opts) {
     opts = opts || {};
     var n = objects.length;
@@ -411,6 +489,11 @@
       base: opts.base || defaultBase(n),
       keys: opts.keys || []
     };
+    if (type === 'character') {
+      obj.look = normLook(opts.look);
+      obj.tweaks = normTweaks(opts.tweaks);
+      obj.jkeys = normJKeys(opts.jkeys);
+    }
     if (obj.id >= nextId) nextId = obj.id + 1;
     objects.push(obj);
     buildObj(obj);
@@ -490,56 +573,81 @@
     return obj.base;
   }
 
-  // ---------- character actions (on top of the keyed transform) ----------
-  function applyPreset(obj, time) {
+  // ---------- character poses: each returns degrees per joint [x, y, z] ----------
+  function gait(t, cps, leg, knee, arm, elbow, lean, bob) {
+    var s = Math.sin(t * TWO_PI * cps);
+    return {
+      dy: Math.abs(s) * (bob || 0),
+      j: {
+        spine: [lean, 0, 0],
+        hipL: [leg * s, 0, 0], hipR: [-leg * s, 0, 0],
+        knL: [knee * Math.max(0, -s), 0, 0], knR: [knee * Math.max(0, s), 0, 0],
+        shL: [-arm * s, 0, -4], shR: [arm * s, 0, 4],
+        elL: [-elbow, 0, 0], elR: [-elbow, 0, 0]
+      }
+    };
+  }
+  var POSE_FN = {
+    none: function () { return { dy: 0, j: {} }; },
+    idle: function (t) {
+      var s = Math.sin(t * TWO_PI * 0.5);
+      return { dy: 0, j: { spine: [s * 1.5, 0, 0], head: [-s * 1.5, 0, 0], shL: [0, 0, -8], shR: [0, 0, 8], elL: [-12, 0, 0], elR: [-12, 0, 0] } };
+    },
+    walk: function (t) { return gait(t, 1.0, 28, 40, 25, 15, 3, 0.02); },
+    run: function (t) { return gait(t, 1.7, 40, 80, 50, 80, 8, 0.04); },
+    wave: function (t) {
+      var s = Math.sin(t * TWO_PI * 2);
+      return { dy: 0, j: { shL: [0, 0, -8], elL: [-12, 0, 0], shR: [0, 0, 140], elR: [-70 + 20 * s, 0, 0] } };
+    },
+    point: function () {
+      return { dy: 0, j: { shR: [-90, 0, 10], elR: [-5, 0, 0], shL: [0, 0, -8], elL: [-12, 0, 0], head: [0, -8, 0] } };
+    },
+    sit: function () {
+      return { dy: -0.45, j: { spine: [8, 0, 0], hipL: [-90, 0, 0], hipR: [-90, 0, 0], knL: [90, 0, 0], knR: [90, 0, 0], shL: [-20, 0, -8], shR: [-20, 0, 8], elL: [-30, 0, 0], elR: [-30, 0, 0] } };
+    },
+    jump: function (t) {
+      var a = Math.max(0, Math.sin(t * TWO_PI * 0.9));
+      return {
+        dy: a * 0.9,
+        j: { hipL: [-30 * a, 0, 0], hipR: [-30 * a, 0, 0], knL: [60 * a, 0, 0], knR: [60 * a, 0, 0], shL: [0, 0, -8 - 150 * a], shR: [0, 0, 8 + 150 * a] }
+      };
+    },
+    armsup: function () { return { dy: 0, j: { shL: [0, 0, -165], shR: [0, 0, 165], elL: [-5, 0, 0], elR: [-5, 0, 0] } }; },
+    spin: function (t) {
+      return { dy: 0, yaw: t * TWO_PI * 0.5, j: { shL: [0, 0, -70], shR: [0, 0, 70], elL: [-20, 0, 0], elR: [-20, 0, 0] } };
+    }
+  };
+  // Final joint values at a frame: joint keys win, then slider tweaks, then the pose.
+  function poseJoints(obj, fr) {
+    var fn = POSE_FN[obj.preset] || POSE_FN.idle;
+    var pose = fn(fr / FPS);
+    var tw = obj.tweaks || {}, jk = obj.jkeys || {};
+    var out = {};
+    JOINTS.forEach(function (name) {
+      if (jk[name] && jk[name].length) out[name] = evalKeys(jk[name], fr).r.slice();
+      else if (tw[name]) out[name] = tw[name].slice();
+      else out[name] = (pose.j[name] || [0, 0, 0]).slice();
+    });
+    return { dy: pose.dy || 0, yaw: pose.yaw || 0, j: out };
+  }
+  function applyPreset(obj, fr) {
     var g = obj.group;
     var J = g.userData.joints;
     if (!J) return;
-    Object.keys(J).forEach(function (k) { J[k].rotation.set(0, 0, 0); });
-    var w = time * TWO_PI * 1.2;
-    switch (obj.preset) {
-      case 'idle': {
-        var s = Math.sin(time * TWO_PI * 0.5);
-        J.shL.rotation.z = -0.08 - s * 0.05;
-        J.shR.rotation.z = 0.08 + s * 0.05;
-        J.head.rotation.x = s * 0.03;
-        break;
-      }
-      case 'walk': {
-        var sw = Math.sin(w);
-        J.hipL.rotation.x = sw * 0.6;
-        J.hipR.rotation.x = -sw * 0.6;
-        J.kneeL.rotation.x = -Math.max(0, sw) * 0.9;
-        J.kneeR.rotation.x = -Math.max(0, -sw) * 0.9;
-        J.shL.rotation.x = -sw * 0.5;
-        J.shR.rotation.x = sw * 0.5;
-        g.position.y += Math.abs(sw) * 0.03;
-        break;
-      }
-      case 'wave': {
-        J.shR.rotation.z = 2.4 + Math.sin(w * 2) * 0.35;
-        J.elR.rotation.x = -0.5 + Math.sin(w * 2) * 0.3;
-        J.shL.rotation.z = -0.08;
-        break;
-      }
-      case 'jump': {
-        var hop = Math.max(0, Math.sin(w)) * 0.9;
-        g.position.y += hop;
-        J.hipL.rotation.x = -hop * 0.4;
-        J.hipR.rotation.x = -hop * 0.4;
-        J.kneeL.rotation.x = -hop * 0.8;
-        J.kneeR.rotation.x = -hop * 0.8;
-        J.shR.rotation.z = hop * 2.2;
-        J.shL.rotation.z = -hop * 2.2;
-        break;
-      }
-      case 'spin': {
-        g.rotation.y += time * TWO_PI * 0.5;
-        break;
-      }
-      default:
-        break;
-    }
+    var p = poseJoints(obj, fr);
+    JOINTS.forEach(function (k) {
+      var r = p.j[k];
+      J[k].rotation.set(r[0] * DEG, r[1] * DEG, r[2] * DEG);
+    });
+    g.position.y += p.dy;
+    g.rotation.y += p.yaw;
+  }
+  function jointKeyFrames(obj) {
+    var seen = {};
+    Object.keys(obj.jkeys || {}).forEach(function (j) {
+      obj.jkeys[j].forEach(function (k) { seen[k.fr] = true; });
+    });
+    return Object.keys(seen).map(Number).sort(function (a, b) { return a - b; });
   }
 
   function applyScene(fr) {
@@ -549,7 +657,7 @@
       g.position.set(tr.p[0], tr.p[1], tr.p[2]);
       g.rotation.set(tr.r[0] * DEG, tr.r[1] * DEG, tr.r[2] * DEG);
       g.scale.set(tr.s[0], tr.s[1], tr.s[2]);
-      if (obj.type === 'character') applyPreset(obj, fr / FPS);
+      if (obj.type === 'character') applyPreset(obj, fr);
     });
   }
 
@@ -671,7 +779,10 @@
   function buildTracks() {
     tracksEl.innerHTML = '';
     tracksEl.appendChild(trackRow('cam', 'Camera', camKeys));
-    objects.forEach(function (o) { tracksEl.appendChild(trackRow(o.id, o.name, o.keys)); });
+    objects.forEach(function (o) {
+      var jk = o.type === 'character' ? jointKeyFrames(o).map(function (fr) { return { fr: fr }; }) : [];
+      tracksEl.appendChild(trackRow(o.id, o.name, o.keys.concat(jk)));
+    });
   }
 
   function updateSelUI() {
@@ -716,6 +827,7 @@
     animNote.hidden = !obj.keys.length;
     var k = keyAt(obj.keys, cur);
     pEase.value = k ? k.ease : lastEase;
+    syncCharUI();
   }
 
   function syncLightsUI() {
@@ -779,7 +891,8 @@
       objects: objects.map(function (o) {
         return {
           id: o.id, type: o.type, name: o.name, color: o.color, mat: deepCopy(o.mat),
-          preset: o.preset, base: deepCopy(o.base), keys: deepCopy(o.keys)
+          preset: o.preset, base: deepCopy(o.base), keys: deepCopy(o.keys),
+          look: deepCopy(o.look), tweaks: deepCopy(o.tweaks), jkeys: deepCopy(o.jkeys)
         };
       })
     };
@@ -1173,7 +1286,9 @@
     if (!obj) return;
     commit(null);
     obj.preset = pPreset.value;
+    obj.tweaks = {};
     applyScene(cur);
+    syncCharUI();
   });
   pPreset.addEventListener('keydown', function (e) { e.stopPropagation(); });
 
@@ -1198,6 +1313,111 @@
     });
     changed();
     setStatus('Key saved at frame ' + cur + '.');
+  });
+
+  // ---------- character look and joints ----------
+  var pOutfit = $('pOutfit'), pBottom = $('pBottom'), pSkin = $('pSkin'), pHair = $('pHair');
+  var pJoint = $('pJoint'), pJx = $('pJx'), pJy = $('pJy'), pJz = $('pJz');
+  var jointSliders = [pJx, pJy, pJz];
+  function fillJointSelect() {
+    if (pJoint.options.length) return;
+    JOINTS.forEach(function (j) {
+      var o = document.createElement('option');
+      o.value = j;
+      o.textContent = JOINT_LABELS[j];
+      pJoint.appendChild(o);
+    });
+  }
+  function syncCharUI() {
+    var obj = getSel();
+    if (!obj || obj.type !== 'character') return;
+    fillJointSelect();
+    pOutfit.value = obj.look.outfit;
+    pBottom.value = obj.look.bottom;
+    pSkin.value = obj.look.skin;
+    pHair.value = obj.look.hair;
+    var r = poseJoints(obj, cur).j[pJoint.value];
+    jointSliders.forEach(function (inp, i) { inp.value = Math.round(r[i]); });
+  }
+  // A joint with keys is set by its key at this frame; otherwise the value is a tweak on top of the pose.
+  function setJointRot(obj, joint, rot) {
+    var keys = obj.jkeys[joint];
+    if (keys && keys.length) {
+      var ex = keyAt(keys, cur);
+      upsertKey(keys, { fr: cur, r: rot, ease: ex ? ex.ease : lastEase });
+    } else {
+      obj.tweaks[joint] = rot;
+    }
+  }
+  function rebuildObj(obj) {
+    scene.remove(obj.group);
+    disposeGroup(obj.group);
+    buildObj(obj);
+    applyScene(cur);
+  }
+  jointSliders.forEach(function (inp, i) {
+    inp.addEventListener('input', function () {
+      var obj = getSel();
+      if (!obj || obj.type !== 'character') return;
+      commit('joint');
+      var rot = poseJoints(obj, cur).j[pJoint.value].slice();
+      rot[i] = Number(inp.value);
+      setJointRot(obj, pJoint.value, rot);
+      applyScene(cur);
+    });
+  });
+  pJoint.addEventListener('change', syncCharUI);
+  pOutfit.addEventListener('change', function () {
+    var obj = getSel();
+    if (!obj || obj.type !== 'character') return;
+    commit(null);
+    obj.look.outfit = pOutfit.value;
+    rebuildObj(obj);
+    setStatus('Clothes changed.');
+  });
+  [pBottom, pSkin, pHair].forEach(function (inp) {
+    inp.addEventListener('change', function () {
+      var obj = getSel();
+      if (!obj || obj.type !== 'character') return;
+      commit(null);
+      obj.look.bottom = pBottom.value;
+      obj.look.skin = pSkin.value;
+      obj.look.hair = pHair.value;
+      rebuildObj(obj);
+    });
+  });
+  $('btnJKey').addEventListener('click', function () {
+    var obj = getSel();
+    if (!obj || obj.type !== 'character') return;
+    commit(null);
+    var j = pJoint.value;
+    if (!obj.jkeys[j]) obj.jkeys[j] = [];
+    var ex = keyAt(obj.jkeys[j], cur);
+    upsertKey(obj.jkeys[j], { fr: cur, r: poseJoints(obj, cur).j[j].slice(), ease: ex ? ex.ease : lastEase });
+    applyScene(cur);
+    updateTimeUI();
+    buildTracks();
+    setStatus(JOINT_LABELS[j] + ' key saved at frame ' + cur + '.');
+  });
+  $('btnJClear').addEventListener('click', function () {
+    var obj = getSel();
+    if (!obj || obj.type !== 'character') return;
+    commit(null);
+    delete obj.jkeys[pJoint.value];
+    applyScene(cur);
+    buildTracks();
+    setStatus('Keys for this joint cleared.');
+  });
+  $('btnJReset').addEventListener('click', function () {
+    var obj = getSel();
+    if (!obj || obj.type !== 'character') return;
+    commit(null);
+    delete obj.jkeys[pJoint.value];
+    delete obj.tweaks[pJoint.value];
+    applyScene(cur);
+    buildTracks();
+    syncCharUI();
+    setStatus('Joint back to the pose.');
   });
 
   $('btnKeyDel').addEventListener('click', removeKeyAtFrame);
@@ -1244,7 +1464,8 @@
       keys.forEach(function (k) { k.p[0] -= cx; k.p[2] -= cz; });
       return {
         type: o.type, name: o.name, color: o.color, mat: deepCopy(o.mat),
-        preset: o.preset, base: b, keys: keys
+        preset: o.preset, base: b, keys: keys,
+        look: deepCopy(o.look), tweaks: deepCopy(o.tweaks), jkeys: deepCopy(o.jkeys)
       };
     });
   }
@@ -1258,7 +1479,8 @@
       keys.forEach(function (k) { k.p[0] += ax; k.p[2] += az; });
       made.push(addObject(s.type, {
         name: s.name, color: s.color, mat: deepCopy(s.mat),
-        preset: s.preset, base: b, keys: keys
+        preset: s.preset, base: b, keys: keys,
+        look: deepCopy(s.look), tweaks: deepCopy(s.tweaks), jkeys: deepCopy(s.jkeys)
       }));
     });
     return made;
@@ -1420,10 +1642,14 @@
   function keyFramesInScope() {
     var obj = getSel();
     var list = [];
+    var extra = [];
     if (sel === 'cam') list = camKeys;
-    else if (obj) list = obj.keys;
-    else objects.forEach(function (o) { list = list.concat(o.keys); });
-    return list.map(function (k) { return k.fr; });
+    else if (obj) { list = obj.keys; if (obj.type === 'character') extra = jointKeyFrames(obj); }
+    else objects.forEach(function (o) {
+      list = list.concat(o.keys);
+      if (o.type === 'character') extra = extra.concat(jointKeyFrames(o));
+    });
+    return list.map(function (k) { return k.fr; }).concat(extra);
   }
   $('btnPrevK').addEventListener('click', function () {
     var frs = keyFramesInScope().filter(function (f) { return f < cur; });
@@ -1614,7 +1840,10 @@
         },
         preset: od.type === 'character' ? (PRESETS[od.preset] ? od.preset : 'idle') : 'none',
         base: od.base ? { p: vec(od.base.p, [0, 0, 0]), r: vec(od.base.r, [0, 0, 0]), s: vec(od.base.s, [1, 1, 1]) } : defaultBase(0),
-        keys: normKeys(od.keys, false)
+        keys: normKeys(od.keys, false),
+        look: od.type === 'character' ? normLook(od.look) : undefined,
+        tweaks: od.type === 'character' ? normTweaks(od.tweaks) : undefined,
+        jkeys: od.type === 'character' ? normJKeys(od.jkeys) : undefined
       });
     });
     return st;
@@ -1631,7 +1860,8 @@
     st.objects.forEach(function (o) {
       addObject(o.type, {
         id: o.id || null, name: o.name, color: o.color, mat: o.mat,
-        preset: o.preset, base: o.base, keys: o.keys
+        preset: o.preset, base: o.base, keys: o.keys,
+        look: o.look, tweaks: o.tweaks, jkeys: o.jkeys
       });
     });
     cur = clamp(cur, 0, N());
@@ -1799,6 +2029,49 @@
     var o = objById(id);
     return o ? transformAt(o, cur).p.slice() : null;
   };
+  window.studio.setPose = function (id, name) {
+    var o = objById(id);
+    if (!o || o.type !== 'character' || !PRESETS[name]) return false;
+    commit(null);
+    o.preset = name;
+    o.tweaks = {};
+    applyScene(cur);
+    return true;
+  };
+  window.studio.setJoint = function (id, joint, rot) {
+    var o = objById(id);
+    if (!o || o.type !== 'character' || JOINTS.indexOf(joint) < 0) return false;
+    commit('joint');
+    setJointRot(o, joint, normAngles(rot) || [0, 0, 0]);
+    applyScene(cur);
+    return true;
+  };
+  window.studio.keyJoint = function (id, joint) {
+    var o = objById(id);
+    if (!o || o.type !== 'character' || JOINTS.indexOf(joint) < 0) return false;
+    commit(null);
+    if (!o.jkeys[joint]) o.jkeys[joint] = [];
+    upsertKey(o.jkeys[joint], { fr: cur, r: poseJoints(o, cur).j[joint].slice(), ease: lastEase });
+    applyScene(cur);
+    return true;
+  };
+  window.studio.jointRot = function (id, joint) {
+    var o = objById(id);
+    return o && JOINTS.indexOf(joint) >= 0 ? poseJoints(o, cur).j[joint].slice() : null;
+  };
+  window.studio.jointKeyCount = function (id, joint) {
+    var o = objById(id);
+    return o && o.jkeys[joint] ? o.jkeys[joint].length : 0;
+  };
+  window.studio.setLook = function (id, look) {
+    var o = objById(id);
+    if (!o || o.type !== 'character') return false;
+    commit(null);
+    o.look = normLook(Object.assign({}, o.look, look || {}));
+    rebuildObj(o);
+    return true;
+  };
+  window.studio.jointNames = function () { return JOINTS.slice(); };
 
   buildPalettes();
   buildLibrary();

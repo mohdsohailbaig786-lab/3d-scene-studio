@@ -158,16 +158,51 @@
         </details>
 
         <div id="presetRow">
-          <label>Character action
+          <label>Pose
             <select id="pPreset">
-              <option value="none">None</option>
+              <option value="none">Stand still</option>
               <option value="idle">Idle</option>
               <option value="walk">Walk</option>
+              <option value="run">Run</option>
               <option value="wave">Wave</option>
+              <option value="point">Point</option>
+              <option value="sit">Sit</option>
               <option value="jump">Jump</option>
+              <option value="armsup">Arms up</option>
               <option value="spin">Spin</option>
             </select>
           </label>
+          <details class="sub" open>
+            <summary>Look</summary>
+            <label>Clothes
+              <select id="pOutfit">
+                <option value="shirt">Shirt and trousers</option>
+                <option value="jacket">Jacket and trousers</option>
+                <option value="dress">Dress</option>
+              </select>
+            </label>
+            <p class="hint">Clothes use the object colour above.</p>
+            <div class="colorRow">
+              <label>Trousers <input type="color" id="pBottom" value="#2f3a4f"></label>
+              <label>Skin <input type="color" id="pSkin" value="#f1c27d"></label>
+              <label>Hair <input type="color" id="pHair" value="#2a1d14"></label>
+            </div>
+          </details>
+          <details class="sub" open>
+            <summary>Joints</summary>
+            <label>Joint
+              <select id="pJoint"></select>
+            </label>
+            <label>Forward or back (x) <input type="range" id="pJx" min="-180" max="180" step="1" value="0"></label>
+            <label>Twist (y) <input type="range" id="pJy" min="-180" max="180" step="1" value="0"></label>
+            <label>Side to side (z) <input type="range" id="pJz" min="-180" max="180" step="1" value="0"></label>
+            <div class="btnRow">
+              <button type="button" id="btnJKey">Key this joint</button>
+              <button type="button" id="btnJClear">Clear joint keys</button>
+              <button type="button" id="btnJReset">Reset joint</button>
+            </div>
+            <p class="hint">Joint values follow the pose. Moving a joint that has keys sets its key at the current frame.</p>
+          </details>
         </div>
 
         <details class="sub" open>

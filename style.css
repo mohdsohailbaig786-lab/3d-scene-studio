@@ -345,3 +345,16 @@ kbd {
   .tlabel { flex-basis: 96px; }
   #timeLbl { min-width: 0; }
 }
+
+/* character look and joints */
+.colorRow { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+.colorRow label { font-size: 12px; }
+.colorRow input[type=color] { width: 100%; height: 34px; padding: 2px; border-radius: 8px; }
+.btnRow { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; margin-top: 6px; }
+.btnRow button { padding: 8px 4px; font-size: 13px; }
+#presetRow details.sub { margin-top: 8px; }
+@media (max-width: 900px) {
+  .colorRow { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .btnRow { grid-template-columns: 1fr; }
+  #pJoint, #pOutfit, #pPreset { min-height: 40px; }
+}
