@@ -4,34 +4,28 @@
   var THREE = window.THREE;
   var statusEl = document.getElementById('status');
   if (!THREE) {
-    statusEl.textContent = 'The 3D engine file did not load, so the scene cannot start.';
+    statusEl.textContent = 'The 3D engine file did not load, so the studio cannot start.';
     return;
   }
 
+  // ---------- small helpers ----------
   function $(id) { return document.getElementById(id); }
+  function clamp(v, a, b) { return Math.min(b, Math.max(a, v)); }
+  function lerp(a, b, u) { return a + (b - a) * u; }
+  function lerpArr(a, b, u) { return [lerp(a[0], b[0], u), lerp(a[1], b[1], u), lerp(a[2], b[2], u)]; }
+  function deepCopy(v) { return JSON.parse(JSON.stringify(v)); }
+  function num(v, d) { var n = parseFloat(v); return isFinite(n) ? n : d; }
+  function r3(v) { return Math.round(v * 1000) / 1000; }
+  function vec(a, d) {
+    if (!Array.isArray(a) || a.length !== 3) return d.slice();
+    return a.map(function (v, i) { return isFinite(Number(v)) ? Number(v) : d[i]; });
+  }
+  function hexOk(h, d) { return /^#[0-9a-fA-F]{6}$/.test(h) ? h : d; }
 
-  var stage = $('stage');
-  var objList = $('objList');
-  var tracksEl = $('tracks');
-  var scrub = $('scrub');
-  var timeLbl = $('timeLbl');
-  var durInput = $('dur');
-  var btnPlay = $('btnPlay');
-  var chkLoop = $('chkLoop');
-  var fmtSel = $('fmt');
-  var pName = $('pName');
-  var pColor = $('pColor');
-  var pPreset = $('pPreset');
-  var pEase = $('pEase');
-  var presetRow = $('presetRow');
-  var objProps = $('objProps');
-  var noSel = $('noSel');
-
-  var fieldEls = {};
-  var outEls = {};
-  document.querySelectorAll('[data-f]').forEach(function (n) { fieldEls[n.dataset.f] = n; });
-  document.querySelectorAll('[data-o]').forEach(function (n) { outEls[n.dataset.o] = n; });
-
+  var FPS = 30;
+  var DEG = Math.PI / 180;
+  var TWO_PI = Math.PI * 2;
+  var DEFAULT_COLORS = ['#ff7a59', '#4fb3ff', '#ffd166', '#06d6a0', '#c77dff', '#ef476f'];
   var EASE = {
     linear: function (x) { return x; },
     ease: function (x) { return x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2; },
@@ -52,47 +46,244 @@
       return 1 + c3 * Math.pow(x - 1, 3) + c1 * Math.pow(x - 1, 2);
     }
   };
+  var PRESETS = { none: 'None', idle: 'Idle', walk: 'Walk', wave: 'Wave', jump: 'Jump', spin: 'Spin' };
 
-  var DEG = Math.PI / 180;
-  var TWO_PI = Math.PI * 2;
-  var KEY_TOL = 0.02;
-  var DEFAULT_COLORS = ['#ff7a59', '#4fb3ff', '#ffd166', '#06d6a0', '#c77dff', '#ef476f'];
-  var LABEL = { cube: 'Cube', sphere: 'Sphere', cone: 'Cone', torus: 'Torus', cylinder: 'Cylinder', character: 'Character' };
-  var SHAPES = {
-    cube: function () { return new THREE.BoxGeometry(1, 1, 1); },
-    sphere: function () { return new THREE.SphereGeometry(0.5, 32, 16); },
-    cone: function () { return new THREE.ConeGeometry(0.5, 1, 32); },
-    torus: function () { return new THREE.TorusGeometry(0.4, 0.15, 16, 48); },
-    cylinder: function () { return new THREE.CylinderGeometry(0.5, 0.5, 1, 32); }
+  // ---------- 3D building blocks ----------
+  function std(color, rough, metal) {
+    return new THREE.MeshStandardMaterial({ color: color, roughness: rough == null ? 0.6 : rough, metalness: metal || 0 });
+  }
+  function glow(color, strength) {
+    return new THREE.MeshStandardMaterial({ color: color, emissive: color, emissiveIntensity: strength, roughness: 0.3 });
+  }
+  function add(g, geo, mat, x, y, z, rx, ry, rz) {
+    var m = new THREE.Mesh(geo, mat);
+    m.position.set(x || 0, y || 0, z || 0);
+    if (rx || ry || rz) m.rotation.set(rx || 0, ry || 0, rz || 0);
+    g.add(m);
+    return m;
+  }
+  function rrShape(hw, hh, rad) {
+    var s = new THREE.Shape();
+    s.moveTo(-hw + rad, -hh);
+    s.lineTo(hw - rad, -hh);
+    s.quadraticCurveTo(hw, -hh, hw, -hh + rad);
+    s.lineTo(hw, hh - rad);
+    s.quadraticCurveTo(hw, hh, hw - rad, hh);
+    s.lineTo(-hw + rad, hh);
+    s.quadraticCurveTo(-hw, hh, -hw, hh - rad);
+    s.lineTo(-hw, -hh + rad);
+    s.quadraticCurveTo(-hw, -hh, -hw + rad, -hh);
+    return s;
+  }
+  // A box with rounded, bevelled edges. Centred on the origin.
+  function bevelBox(w, h, d, b) {
+    b = Math.max(0.005, Math.min(b, w / 2.5, h / 2.5, d / 2.5));
+    var hw = w / 2 - b, hh = h / 2 - b;
+    var depth = Math.max(0.01, d - 2 * b);
+    var rad = Math.max(0.002, Math.min(hw, hh) * 0.6);
+    var geo = new THREE.ExtrudeGeometry(rrShape(hw, hh, rad), {
+      depth: depth, bevelEnabled: true, bevelThickness: b, bevelSize: b,
+      bevelSegments: 3, curveSegments: 6, steps: 1
+    });
+    geo.translate(0, 0, -depth / 2);
+    return geo;
+  }
+  function capsule(r, len) { return new THREE.CapsuleGeometry(r, len, 6, 16); }
+
+  // Move a built object so its lowest point sits on the floor (y = 0).
+  function ground(g) {
+    g.updateMatrixWorld(true);
+    var box = new THREE.Box3().setFromObject(g);
+    var dy = -box.min.y;
+    g.children.forEach(function (c) { c.position.y += dy; });
+  }
+  function shadowify(g) {
+    g.traverse(function (c) {
+      if (c.isMesh) { c.castShadow = true; c.receiveShadow = true; }
+    });
+  }
+
+  function buildPerson(g, main) {
+    var skin = std(0xf1c27d, 0.7), pants = std(0x2f3a4f, 0.8);
+    var shoe = std(0x1b1d22, 0.6), hair = std(0x2a1d14, 0.9);
+    var J = {};
+    function joint(name, x, y, z, parent) {
+      var p = new THREE.Group();
+      p.position.set(x, y, z);
+      (parent || g).add(p);
+      J[name] = p;
+      return p;
+    }
+    // torso and neck
+    add(g, capsule(0.19, 0.3), main, 0, 1.32, 0).scale.set(1.25, 1, 0.8);
+    add(g, new THREE.CylinderGeometry(0.06, 0.06, 0.12, 16), skin, 0, 1.68, 0);
+    // legs: hip joint, knee joint, shoe
+    ['L', 'R'].forEach(function (side) {
+      var sx = side === 'L' ? -0.11 : 0.11;
+      var hip = joint('hip' + side, sx, 0.98, 0);
+      add(hip, capsule(0.085, 0.26), pants, 0, -0.215, 0);
+      var knee = joint('knee' + side, 0, -0.43, 0, hip);
+      add(knee, capsule(0.075, 0.26), pants, 0, -0.205, 0);
+      add(knee, bevelBox(0.16, 0.1, 0.3, 0.03), shoe, 0, -0.42, 0.04);
+    });
+    // arms: shoulder joint, elbow joint, hand
+    ['L', 'R'].forEach(function (side) {
+      var sx = side === 'L' ? -0.29 : 0.29;
+      var sh = joint('sh' + side, sx, 1.5, 0);
+      add(sh, capsule(0.065, 0.2), main, 0, -0.165, 0);
+      var el = joint('el' + side, 0, -0.33, 0, sh);
+      add(el, capsule(0.058, 0.2), main, 0, -0.165, 0);
+      add(el, new THREE.SphereGeometry(0.07, 16, 12), skin, 0, -0.36, 0);
+    });
+    // head with hair
+    var head = joint('head', 0, 1.66, 0);
+    add(head, new THREE.SphereGeometry(0.17, 32, 24), skin, 0, 0.15, 0);
+    add(head, new THREE.SphereGeometry(0.178, 32, 16, 0, Math.PI * 2, 0, Math.PI * 0.5), hair, 0, 0.16, 0);
+    g.userData.joints = J;
+  }
+
+  // Shape library: each entry builds its parts around the origin (grounded afterwards).
+  var LIB = {
+    cube: { label: 'Cube', group: 'basic', build: function (g, m) { add(g, bevelBox(1, 1, 1, 0.04), m); } },
+    sphere: { label: 'Sphere', group: 'basic', build: function (g, m) { add(g, new THREE.SphereGeometry(0.5, 48, 32), m); } },
+    cone: { label: 'Cone', group: 'basic', build: function (g, m) { add(g, new THREE.ConeGeometry(0.5, 1, 48), m); } },
+    cylinder: { label: 'Cylinder', group: 'basic', build: function (g, m) { add(g, new THREE.CylinderGeometry(0.5, 0.5, 1, 48), m); } },
+    torus: { label: 'Ring', group: 'basic', build: function (g, m) { add(g, new THREE.TorusGeometry(0.4, 0.15, 28, 72), m); } },
+    box: { label: 'Bevel box', group: 'props', build: function (g, m) { add(g, bevelBox(1.4, 0.7, 1, 0.12), m); } },
+    phone: {
+      label: 'Phone', group: 'props',
+      build: function (g, m) {
+        add(g, bevelBox(0.5, 1.0, 0.09, 0.035), m);
+        add(g, bevelBox(0.42, 0.84, 0.01, 0.003), std(0x0b1426, 0.15, 0.3), 0, 0, 0.05);
+      }
+    },
+    chair: {
+      label: 'Chair', group: 'props',
+      build: function (g, m) {
+        var leg = std(0x2b2b2b, 0.4, 0.6);
+        add(g, bevelBox(0.6, 0.07, 0.6, 0.02), m, 0, 0.45, 0);
+        add(g, bevelBox(0.6, 0.55, 0.07, 0.02), m, 0, 0.76, -0.265);
+        [[-0.26, -0.26], [0.26, -0.26], [-0.26, 0.26], [0.26, 0.26]].forEach(function (p) {
+          add(g, new THREE.CylinderGeometry(0.03, 0.03, 0.45, 20), leg, p[0], 0.225, p[1]);
+        });
+      }
+    },
+    table: {
+      label: 'Table', group: 'props',
+      build: function (g, m) {
+        var leg = std(0x2b2b2b, 0.4, 0.6);
+        add(g, bevelBox(1.4, 0.08, 0.8, 0.03), m, 0, 0.74, 0);
+        [[-0.6, -0.33], [0.6, -0.33], [-0.6, 0.33], [0.6, 0.33]].forEach(function (p) {
+          add(g, new THREE.CylinderGeometry(0.035, 0.035, 0.74, 20), leg, p[0], 0.37, p[1]);
+        });
+      }
+    },
+    lamp: {
+      label: 'Lamp', group: 'props',
+      build: function (g, m) {
+        var pts = [[0, 0], [0.22, 0], [0.22, 0.03], [0.12, 0.06], [0.035, 0.12], [0.03, 1.1], [0, 1.12]];
+        add(g, new THREE.LatheGeometry(pts.map(function (p) { return new THREE.Vector2(p[0], p[1]); }), 32), m);
+        m.side = THREE.DoubleSide;
+        add(g, new THREE.CylinderGeometry(0.16, 0.3, 0.36, 48, 1, true), m, 0, 1.3, 0);
+        add(g, new THREE.SphereGeometry(0.07, 20, 14), glow(0xfff2b0, 1.4), 0, 1.15, 0);
+      }
+    },
+    car: {
+      label: 'Car', group: 'props',
+      build: function (g, m) {
+        var glass = std(0x9fd3ff, 0.08, 0.1), rubber = std(0x161616, 0.9), metal = std(0xcccccc, 0.3, 0.8);
+        add(g, bevelBox(2.0, 0.5, 1.0, 0.12), m, 0, 0.4, 0);
+        add(g, bevelBox(1.0, 0.45, 0.9, 0.1), m, -0.1, 0.875, 0);
+        add(g, bevelBox(0.6, 0.26, 0.02, 0.006), glass, -0.1, 0.9, 0.455);
+        add(g, bevelBox(0.6, 0.26, 0.02, 0.006), glass, -0.1, 0.9, -0.455);
+        [[-0.62, 0.52], [0.62, 0.52], [-0.62, -0.52], [0.62, -0.52]].forEach(function (p) {
+          add(g, new THREE.CylinderGeometry(0.18, 0.18, 0.2, 32), rubber, p[0], 0.18, p[1], Math.PI / 2, 0, 0);
+          add(g, new THREE.CylinderGeometry(0.09, 0.09, 0.22, 20), metal, p[0], 0.18, p[1], Math.PI / 2, 0, 0);
+        });
+        add(g, new THREE.SphereGeometry(0.07, 16, 12), glow(0xfff3c4, 0.8), 1.0, 0.45, 0.33);
+        add(g, new THREE.SphereGeometry(0.07, 16, 12), glow(0xfff3c4, 0.8), 1.0, 0.45, -0.33);
+      }
+    },
+    tree: {
+      label: 'Tree', group: 'props',
+      build: function (g, m) {
+        add(g, new THREE.CylinderGeometry(0.1, 0.14, 1.0, 24), std(0x6b4a2b, 0.9), 0, 0.5, 0);
+        add(g, new THREE.IcosahedronGeometry(0.6, 2), m, 0, 1.5, 0);
+        add(g, new THREE.IcosahedronGeometry(0.42, 2), m, 0.25, 1.95, 0.1);
+        add(g, new THREE.IcosahedronGeometry(0.38, 2), m, -0.2, 1.9, -0.15);
+      }
+    },
+    vase: {
+      label: 'Vase', group: 'props',
+      build: function (g, m) {
+        var pts = [[0, 0], [0.28, 0], [0.36, 0.25], [0.3, 0.6], [0.16, 0.85], [0.12, 0.98], [0.18, 1.05], [0.2, 1.1]];
+        add(g, new THREE.LatheGeometry(pts.map(function (p) { return new THREE.Vector2(p[0], p[1]); }), 48), m);
+      }
+    },
+    character: { label: 'Person', group: 'people', build: buildPerson }
   };
+  var GROUPS = [['basic', 'Basic shapes'], ['props', 'Detailed props'], ['people', 'Characters']];
 
-  function clamp(v, a, b) { return Math.min(b, Math.max(a, v)); }
-  function r2(v) { return Math.round(v * 100) / 100; }
-  function lerp(a, b, u) { return a + (b - a) * u; }
-  function lerpArr(a, b, u) { return [lerp(a[0], b[0], u), lerp(a[1], b[1], u), lerp(a[2], b[2], u)]; }
-  function deepCopy(v) { return JSON.parse(JSON.stringify(v)); }
+  // ---------- renderer, lights and stage ----------
+  var stage = $('stage');
+  var objList = $('objList');
+  var tracksEl = $('tracks');
+  var scrub = $('scrub');
+  var timeLbl = $('timeLbl');
+  var frameIn = $('frameIn');
+  var durInput = $('dur');
+  var btnPlay = $('btnPlay');
+  var chkLoop = $('chkLoop');
+  var fmtSel = $('fmt');
+  var pName = $('pName');
+  var pColor = $('pColor');
+  var pPreset = $('pPreset');
+  var pEase = $('pEase');
+  var presetRow = $('presetRow');
+  var objProps = $('objProps');
+  var noSel = $('noSel');
+  var animNote = $('animNote');
+  var uniform = $('uniform');
+  var mRough = $('mRough'), mMetal = $('mMetal'), mEmC = $('mEmC'), mEmI = $('mEmI');
+  var fieldEls = {};
+  document.querySelectorAll('[data-f]').forEach(function (n) { fieldEls[n.dataset.f] = n; });
 
-  // ---------- renderer and stage ----------
   var scene = new THREE.Scene();
   scene.background = new THREE.Color(0x1b1f26);
   var camera = new THREE.PerspectiveCamera(45, 1, 0.1, 300);
   var renderer = new THREE.WebGLRenderer({ antialias: true });
   var basePR = Math.min(window.devicePixelRatio || 1, 2);
   renderer.setPixelRatio(basePR);
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
   var canvas = renderer.domElement;
   canvas.style.touchAction = 'none';
   stage.insertBefore(canvas, statusEl);
 
-  scene.add(new THREE.HemisphereLight(0xffffff, 0x3a4450, 0.9));
-  var sun = new THREE.DirectionalLight(0xffffff, 1.0);
-  sun.position.set(5, 10, 7);
+  var ambient = new THREE.AmbientLight(0xffffff, 0.55);
+  scene.add(ambient);
+  var sun = new THREE.DirectionalLight(0xffffff, 1.1);
+  sun.castShadow = true;
+  sun.shadow.mapSize.set(2048, 2048);
+  sun.shadow.camera.left = -12;
+  sun.shadow.camera.right = 12;
+  sun.shadow.camera.top = 12;
+  sun.shadow.camera.bottom = -12;
+  sun.shadow.camera.near = 1;
+  sun.shadow.camera.far = 60;
+  sun.shadow.camera.updateProjectionMatrix();
+  sun.shadow.bias = -0.0005;
+  sun.shadow.normalBias = 0.02;
   scene.add(sun);
-  var ground = new THREE.Mesh(
+  scene.add(sun.target);
+
+  var floor = new THREE.Mesh(
     new THREE.PlaneGeometry(60, 60),
     new THREE.MeshStandardMaterial({ color: 0x2b313b, roughness: 1 })
   );
-  ground.rotation.x = -Math.PI / 2;
-  scene.add(ground);
+  floor.rotation.x = -Math.PI / 2;
+  floor.receiveShadow = true;
+  scene.add(floor);
   var grid = new THREE.GridHelper(60, 60, 0x4a5563, 0x313943);
   grid.position.y = 0.01;
   scene.add(grid);
@@ -114,21 +305,33 @@
     camera.updateProjectionMatrix();
   }
   window.addEventListener('resize', function () { if (!exporting) resizeToStage(); });
+  if (window.ResizeObserver) {
+    new ResizeObserver(function () { if (!exporting) resizeToStage(); }).observe(stage);
+  }
 
-  // ---------- state ----------
+  // ---------- editor state ----------
   var nextId = 1;
   var objects = [];
   var camKeys = [];
-  var sel = null;          // object id, 'cam', or null
-  var duration = 4;
-  var t = 0;
+  var lights = defaultLights();
+  var duration = 4;          // seconds
+  var cur = 0;               // current frame (whole number)
+  var acc = 0;               // time carried between frames while playing
   var playing = false;
   var exporting = false;
   var recorder = null;
   var chunks = [];
+  var sel = null;            // object id, 'cam', or null
   var lastEase = 'ease';
   var typeCount = {};
+  var currentFov = 45;
+  var past = [], future = [];
+  var lastKind = null, lastAt = 0;
 
+  function N() { return Math.max(1, Math.round(duration * FPS)); }
+  function defaultLights() {
+    return { ambC: '#ffffff', ambI: 0.55, sunC: '#fff4e6', sunI: 1.1, az: 40, el: 55, shadow: true };
+  }
   function getSel() {
     if (typeof sel !== 'number') return null;
     for (var i = 0; i < objects.length; i++) if (objects[i].id === sel) return objects[i];
@@ -136,45 +339,37 @@
   }
   function camLocked() { return camKeys.length > 0; }
 
-  // ---------- object construction ----------
-  function mesh(geo, mat, x, y, z) {
-    var m = new THREE.Mesh(geo, mat);
-    m.position.set(x, y, z);
-    return m;
-  }
-  function limb(geo, mat, x, y, z) {
-    var pivot = new THREE.Group();
-    pivot.position.set(x, y, z);
-    var m = new THREE.Mesh(geo, mat);
-    m.position.y = -geo.parameters.height / 2;
-    pivot.add(m);
-    return pivot;
+  function applyLights() {
+    ambient.color.set(lights.ambC);
+    ambient.intensity = lights.ambI;
+    sun.color.set(lights.sunC);
+    sun.intensity = lights.sunI;
+    var az = lights.az * DEG, el = lights.el * DEG, R = 14;
+    sun.position.set(R * Math.cos(el) * Math.sin(az), R * Math.sin(el), R * Math.cos(el) * Math.cos(az));
+    sun.castShadow = !!lights.shadow;
   }
 
-  function buildGroup(obj) {
+  // ---------- objects ----------
+  function applyMaterial(obj) {
+    var main = obj.group.userData.main;
+    main.color.set(obj.color);
+    main.roughness = obj.mat.rough;
+    main.metalness = obj.mat.metal;
+    main.emissive.set(obj.mat.emissive);
+    main.emissiveIntensity = obj.mat.emis;
+  }
+
+  function buildObj(obj) {
     var g = new THREE.Group();
     g.userData.objId = obj.id;
-    if (obj.type === 'character') {
-      var mat = new THREE.MeshStandardMaterial({ color: obj.color, roughness: 0.6 });
-      var skin = new THREE.MeshStandardMaterial({ color: 0xf1c27d, roughness: 0.7 });
-      var body = mesh(new THREE.BoxGeometry(0.7, 0.8, 0.4), mat, 0, 1.0, 0);
-      var head = mesh(new THREE.SphereGeometry(0.28, 24, 16), skin, 0, 1.7, 0);
-      var armL = limb(new THREE.BoxGeometry(0.2, 0.7, 0.2), mat, -0.45, 1.35, 0);
-      var armR = limb(new THREE.BoxGeometry(0.2, 0.7, 0.2), mat, 0.45, 1.35, 0);
-      var legL = limb(new THREE.BoxGeometry(0.24, 0.6, 0.24), mat, -0.18, 0.6, 0);
-      var legR = limb(new THREE.BoxGeometry(0.24, 0.6, 0.24), mat, 0.18, 0.6, 0);
-      g.add(body, head, armL, armR, legL, legR);
-      g.userData.parts = { body: body, head: head, armL: armL, armR: armR, legL: legL, legR: legR };
-      g.userData.mat = mat;
-    } else {
-      var m2 = new THREE.MeshStandardMaterial({ color: obj.color, roughness: 0.5 });
-      var shape = new THREE.Mesh(SHAPES[obj.type](), m2);
-      shape.position.y = 0.5;
-      g.add(shape);
-      g.userData.mat = m2;
-    }
-    scene.add(g);
+    var main = new THREE.MeshStandardMaterial({ color: obj.color });
+    g.userData.main = main;
+    LIB[obj.type].build(g, main);
+    ground(g);
+    shadowify(g);
     obj.group = g;
+    applyMaterial(obj);
+    scene.add(g);
     return g;
   }
 
@@ -185,21 +380,27 @@
     });
   }
 
+  function defaultBase(n) {
+    return { p: [(n % 5) * 1.5 - 3, 0, Math.floor(n / 5) * 1.5], r: [0, 0, 0], s: [1, 1, 1] };
+  }
+
   function addObject(type, opts) {
     opts = opts || {};
     var n = objects.length;
     typeCount[type] = (typeCount[type] || 0) + 1;
     var obj = {
-      id: nextId++,
+      id: opts.id || nextId++,
       type: type,
-      name: opts.name || (LABEL[type] + ' ' + typeCount[type]),
+      name: opts.name || (LIB[type].label + ' ' + typeCount[type]),
       color: opts.color || DEFAULT_COLORS[n % DEFAULT_COLORS.length],
+      mat: opts.mat || { rough: 0.5, metal: 0, emissive: '#000000', emis: 0 },
       preset: type === 'character' ? (opts.preset || 'idle') : 'none',
-      base: opts.base || { p: [(n % 5) * 1.5 - 3, 0, Math.floor(n / 5) * 1.5], r: [0, 0, 0], s: [1, 1, 1] },
+      base: opts.base || defaultBase(n),
       keys: opts.keys || []
     };
+    if (obj.id >= nextId) nextId = obj.id + 1;
     objects.push(obj);
-    buildGroup(obj);
+    buildObj(obj);
     return obj;
   }
 
@@ -210,89 +411,96 @@
     if (sel === obj.id) sel = null;
   }
 
-  // ---------- keys and interpolation ----------
-  function upsertKey(keys, key) {
-    var i = -1;
-    for (var k = 0; k < keys.length; k++) {
-      if (Math.abs(keys[k].t - key.t) < KEY_TOL) { i = k; break; }
-    }
-    if (i >= 0) keys[i] = key; else keys.push(key);
-    keys.sort(function (a, b) { return a.t - b.t; });
-  }
-  function keyAt(keys, time) {
-    for (var i = 0; i < keys.length; i++) if (Math.abs(keys[i].t - time) < KEY_TOL) return keys[i];
-    return null;
+  function clearScene() {
+    objects.slice().forEach(function (o) {
+      scene.remove(o.group);
+      disposeGroup(o.group);
+    });
+    objects.length = 0;
+    sel = null;
   }
 
-  function evalKeys(keys, time) {
+  // ---------- keys (frame numbers) ----------
+  function upsertKey(keys, key) {
+    var found = false;
+    for (var k = 0; k < keys.length; k++) {
+      if (keys[k].fr === key.fr) { keys[k] = key; found = true; break; }
+    }
+    if (!found) keys.push(key);
+    keys.sort(function (a, b) { return a.fr - b.fr; });
+  }
+  function keyAt(keys, fr) {
+    for (var i = 0; i < keys.length; i++) if (keys[i].fr === fr) return keys[i];
+    return null;
+  }
+  function evalKeys(keys, fr) {
     var n = keys.length;
-    if (time <= keys[0].t) return keys[0];
-    if (time >= keys[n - 1].t) return keys[n - 1];
+    if (fr <= keys[0].fr) return keys[0];
+    if (fr >= keys[n - 1].fr) return keys[n - 1];
     for (var i = 0; i < n - 1; i++) {
       var a = keys[i], b = keys[i + 1];
-      if (time >= a.t && time <= b.t) {
-        var u = (time - a.t) / Math.max(1e-6, b.t - a.t);
+      if (fr >= a.fr && fr <= b.fr) {
+        var u = (fr - a.fr) / Math.max(1, b.fr - a.fr);
         var e = EASE[a.ease] ? EASE[a.ease](u) : u;
         return {
-          p: lerpArr(a.p, b.p, e),
-          r: lerpArr(a.r, b.r, e),
-          s: lerpArr(a.s || [1, 1, 1], b.s || [1, 1, 1], e),
-          f: a.f !== undefined && b.f !== undefined ? lerp(a.f, b.f, e) : undefined
+          p: a.p && b.p ? lerpArr(a.p, b.p, e) : a.p,
+          r: a.r && b.r ? lerpArr(a.r, b.r, e) : a.r,
+          s: a.s && b.s ? lerpArr(a.s, b.s, e) : a.s,
+          f: a.f !== undefined && b.f !== undefined ? lerp(a.f, b.f, e) : a.f
         };
       }
     }
     return keys[n - 1];
   }
-
-  function transformAt(obj, time) {
+  function transformAt(obj, fr) {
     if (obj.keys.length) {
-      var k = evalKeys(obj.keys, time);
-      return { p: k.p, r: k.r, s: k.s };
+      var k = evalKeys(obj.keys, fr);
+      return { p: k.p, r: k.r, s: k.s || [1, 1, 1] };
     }
     return obj.base;
   }
 
-  // ---------- character actions (applied on top of keyed transform) ----------
-  function resetParts(parts) {
-    ['armL', 'armR', 'legL', 'legR'].forEach(function (k) { parts[k].rotation.set(0, 0, 0); });
-    parts.head.rotation.set(0, 0, 0);
-    parts.body.position.y = 1.0;
-  }
-
+  // ---------- character actions (on top of the keyed transform) ----------
   function applyPreset(obj, time) {
     var g = obj.group;
-    var P = g.userData.parts;
-    resetParts(P);
+    var J = g.userData.joints;
+    if (!J) return;
+    Object.keys(J).forEach(function (k) { J[k].rotation.set(0, 0, 0); });
     var w = time * TWO_PI * 1.2;
     switch (obj.preset) {
       case 'idle': {
         var s = Math.sin(time * TWO_PI * 0.5);
-        P.armL.rotation.z = -0.08 - s * 0.05;
-        P.armR.rotation.z = 0.08 + s * 0.05;
-        P.body.position.y = 1.0 + s * 0.01;
+        J.shL.rotation.z = -0.08 - s * 0.05;
+        J.shR.rotation.z = 0.08 + s * 0.05;
+        J.head.rotation.x = s * 0.03;
         break;
       }
       case 'walk': {
         var sw = Math.sin(w);
-        P.legL.rotation.x = sw * 0.6;
-        P.legR.rotation.x = -sw * 0.6;
-        P.armL.rotation.x = -sw * 0.5;
-        P.armR.rotation.x = sw * 0.5;
+        J.hipL.rotation.x = sw * 0.6;
+        J.hipR.rotation.x = -sw * 0.6;
+        J.kneeL.rotation.x = -Math.max(0, sw) * 0.9;
+        J.kneeR.rotation.x = -Math.max(0, -sw) * 0.9;
+        J.shL.rotation.x = -sw * 0.5;
+        J.shR.rotation.x = sw * 0.5;
         g.position.y += Math.abs(sw) * 0.03;
         break;
       }
       case 'wave': {
-        P.armR.rotation.z = 2.4 + Math.sin(w * 2) * 0.35;
-        P.armL.rotation.z = -0.08;
+        J.shR.rotation.z = 2.4 + Math.sin(w * 2) * 0.35;
+        J.elR.rotation.x = -0.5 + Math.sin(w * 2) * 0.3;
+        J.shL.rotation.z = -0.08;
         break;
       }
       case 'jump': {
         var hop = Math.max(0, Math.sin(w)) * 0.9;
         g.position.y += hop;
-        P.legL.rotation.x = -hop * 0.4;
-        P.legR.rotation.x = -hop * 0.4;
-        P.armR.rotation.z = hop * 2.2;
-        P.armL.rotation.z = -hop * 2.2;
+        J.hipL.rotation.x = -hop * 0.4;
+        J.hipR.rotation.x = -hop * 0.4;
+        J.kneeL.rotation.x = -hop * 0.8;
+        J.kneeR.rotation.x = -hop * 0.8;
+        J.shR.rotation.z = hop * 2.2;
+        J.shL.rotation.z = -hop * 2.2;
         break;
       }
       case 'spin': {
@@ -304,27 +512,24 @@
     }
   }
 
-  function applyScene(time) {
-    for (var i = 0; i < objects.length; i++) {
-      var obj = objects[i];
-      var tr = transformAt(obj, time);
+  function applyScene(fr) {
+    objects.forEach(function (obj) {
+      var tr = transformAt(obj, fr);
       var g = obj.group;
       g.position.set(tr.p[0], tr.p[1], tr.p[2]);
       g.rotation.set(tr.r[0] * DEG, tr.r[1] * DEG, tr.r[2] * DEG);
       g.scale.set(tr.s[0], tr.s[1], tr.s[2]);
-      if (obj.type === 'character') applyPreset(obj, time);
-    }
+      if (obj.type === 'character') applyPreset(obj, fr / FPS);
+    });
   }
 
-  function camAt(time) {
+  function camAt(fr) {
     if (!camLocked()) return null;
-    var k = evalKeys(camKeys, time);
+    var k = evalKeys(camKeys, fr);
     return { p: k.p, r: k.r, f: k.f || 45 };
   }
-
-  var currentFov = 45;
-  function applyCamera(time) {
-    var c = camAt(time);
+  function applyCamera(fr) {
+    var c = camAt(fr);
     var fov = 45;
     if (c) {
       camera.position.set(c.p[0], c.p[1], c.p[2]);
@@ -341,18 +546,18 @@
     }
   }
 
-  // ---------- easing presets for camera ----------
+  // ---------- camera moves (camera path presets) ----------
   function camPreset(kind) {
-    var d = duration;
+    var end = N();
     if (kind === 'pan') {
       camKeys = [
-        { t: 0, p: [-7, 3, 9], r: [0, 1, 0], f: 45, ease: 'ease' },
-        { t: r2(d), p: [7, 3, 9], r: [0, 1, 0], f: 45, ease: 'ease' }
+        { fr: 0, p: [-7, 3, 9], r: [0, 1, 0], f: 45, ease: 'ease' },
+        { fr: end, p: [7, 3, 9], r: [0, 1, 0], f: 45, ease: 'ease' }
       ];
     } else if (kind === 'dolly') {
       camKeys = [
-        { t: 0, p: [0, 2, 12], r: [0, 1, 0], f: 40, ease: 'ease' },
-        { t: r2(d), p: [0, 2, 5], r: [0, 1, 0], f: 81, ease: 'ease' }
+        { fr: 0, p: [0, 2, 12], r: [0, 1, 0], f: 40, ease: 'ease' },
+        { fr: end, p: [0, 2, 5], r: [0, 1, 0], f: 81, ease: 'ease' }
       ];
     } else if (kind === 'orbit') {
       var keys = [];
@@ -360,26 +565,24 @@
       for (var i = 0; i <= steps; i++) {
         var a = (i / steps) * TWO_PI;
         keys.push({
-          t: r2(d * i / steps),
+          fr: Math.round(end * i / steps),
           p: [9 * Math.cos(a), 3, 9 * Math.sin(a)],
-          r: [0, 1, 0],
-          f: 45,
-          ease: 'linear'
+          r: [0, 1, 0], f: 45, ease: 'linear'
         });
       }
       camKeys = keys;
     }
     changed();
-    setStatus('Camera preset added. Press Play to see it.');
+    setStatus('Camera move added. Press Play to see it.');
   }
 
-  // ---------- timeline and lists ----------
+  // ---------- lists and timeline ----------
   function renderObjList() {
     objList.innerHTML = '';
     if (!objects.length) {
       var note = document.createElement('p');
       note.className = 'empty-note';
-      note.textContent = 'Nothing in the scene yet. Add an object above.';
+      note.textContent = 'Nothing in the scene yet. Tap a shape above to add it.';
       objList.appendChild(note);
       return;
     }
@@ -403,21 +606,21 @@
     bar.className = 'tbar';
     bar.addEventListener('pointerdown', function (e) {
       var rect = bar.getBoundingClientRect();
-      var tt = clamp((e.clientX - rect.left) / rect.width, 0, 1) * duration;
+      var u = clamp((e.clientX - rect.left) / rect.width, 0, 1);
       select(id);
       setPlaying(false);
-      setTime(tt);
+      setTime(Math.round(u * N()));
     });
     keys.forEach(function (k) {
       var mk = document.createElement('span');
       mk.className = 'mk';
-      mk.style.left = Math.min(100, (k.t / duration) * 100) + '%';
-      mk.title = 'Key at ' + k.t.toFixed(2) + ' s';
+      mk.style.left = clamp((k.fr / N()) * 100, 0, 100) + '%';
+      mk.title = 'Key at frame ' + k.fr;
       mk.addEventListener('pointerdown', function (e) {
         e.stopPropagation();
         setPlaying(false);
         select(id);
-        setTime(k.t);
+        setTime(k.fr);
       });
       bar.appendChild(mk);
     });
@@ -439,13 +642,20 @@
     var obj = getSel();
     objProps.hidden = !obj;
     noSel.hidden = !!obj;
-    if (sel === 'cam') noSel.textContent = 'Camera selected. Use the camera buttons on the right.';
-    else noSel.textContent = 'Tap an object in the scene or in the list to edit it.';
+    noSel.textContent = sel === 'cam'
+      ? 'Camera selected. Use the camera buttons below.'
+      : 'Tap an object in the scene or in the list to edit it.';
+  }
+
+  function setVal(el, v) {
+    el.value = v;
+    var o = el.closest && el.closest('label');
+    var out = o && o.querySelector('output');
+    if (out) out.textContent = Number(v).toFixed(2);
   }
 
   function setField(name, v) {
-    fieldEls[name].value = v;
-    outEls[name].textContent = Number(v).toFixed(2);
+    fieldEls[name].value = r3(v);
   }
 
   function syncProps() {
@@ -454,27 +664,42 @@
     if (!obj) return;
     pName.value = obj.name;
     pColor.value = obj.color;
-    var tr = transformAt(obj, t);
-    var groups = { p: tr.p, r: tr.r, s: tr.s };
+    var tr = transformAt(obj, cur);
     ['p', 'r', 's'].forEach(function (g) {
-      for (var i = 0; i < 3; i++) setField(g + i, groups[g][i]);
+      for (var i = 0; i < 3; i++) setField(g + i, tr[g][i]);
     });
     presetRow.hidden = obj.type !== 'character';
     pPreset.value = obj.preset;
-    var k = keyAt(obj.keys, t);
+    setVal(mRough, obj.mat.rough);
+    setVal(mMetal, obj.mat.metal);
+    mEmC.value = obj.mat.emissive;
+    setVal(mEmI, obj.mat.emis);
+    animNote.hidden = !obj.keys.length;
+    var k = keyAt(obj.keys, cur);
     pEase.value = k ? k.ease : lastEase;
+  }
+
+  function syncLightsUI() {
+    $('lAmbC').value = lights.ambC;
+    setVal($('lAmbI'), lights.ambI);
+    $('lSunC').value = lights.sunC;
+    setVal($('lSunI'), lights.sunI);
+    setVal($('lAz'), lights.az);
+    setVal($('lEl'), lights.el);
+    $('lShadow').checked = !!lights.shadow;
   }
 
   function refreshLists() {
     renderObjList();
     buildTracks();
     updateSelUI();
+    updateUndoButtons();
   }
 
   function changed() {
     refreshLists();
-    applyScene(t);
-    applyCamera(t);
+    applyScene(cur);
+    applyCamera(cur);
     updateTimeUI();
   }
 
@@ -484,11 +709,58 @@
     syncProps();
   }
 
+  // ---------- undo and redo ----------
+  function stateOf() {
+    return {
+      duration: duration,
+      lights: deepCopy(lights),
+      cameraKeys: deepCopy(camKeys),
+      objects: objects.map(function (o) {
+        return {
+          id: o.id, type: o.type, name: o.name, color: o.color, mat: deepCopy(o.mat),
+          preset: o.preset, base: deepCopy(o.base), keys: deepCopy(o.keys)
+        };
+      })
+    };
+  }
+
+  // Call before changing the scene. Quick repeated edits of one kind (typing, dragging a slider) merge into one step.
+  function commit(kind) {
+    var now = Date.now();
+    if (kind && kind === lastKind && now - lastAt < 1200) { lastAt = now; return; }
+    past.push(JSON.stringify(stateOf()));
+    if (past.length > 100) past.shift();
+    future = [];
+    lastKind = kind || null;
+    lastAt = now;
+    updateUndoButtons();
+  }
+
+  function updateUndoButtons() {
+    $('btnUndo').disabled = past.length === 0;
+    $('btnRedo').disabled = future.length === 0;
+  }
+
+  function undo() {
+    if (!past.length || exporting) return;
+    future.push(JSON.stringify(stateOf()));
+    restoreState(JSON.parse(past.pop()));
+    lastKind = null;
+    setStatus('Undone.');
+  }
+  function redo() {
+    if (!future.length || exporting) return;
+    past.push(JSON.stringify(stateOf()));
+    restoreState(JSON.parse(future.pop()));
+    lastKind = null;
+    setStatus('Redone.');
+  }
+
   // ---------- playback ----------
   function setStatus(msg, ms) {
     statusEl.textContent = msg;
     clearTimeout(setStatus.timer);
-    if (ms !== 0) setStatus.timer = setTimeout(function () { statusEl.textContent = ''; }, ms || 3500);
+    if (ms !== 0) setStatus.timer = setTimeout(function () { statusEl.textContent = ''; }, ms || 3000);
   }
 
   function updatePlayBtn() {
@@ -497,25 +769,27 @@
   }
 
   function setPlaying(v) {
-    if (exporting && v === false) { playing = false; updatePlayBtn(); return; }
-    if (exporting) return;
+    if (exporting) { if (v === false) { playing = false; updatePlayBtn(); } return; }
     playing = !!v;
-    if (playing && t >= duration) t = 0;
+    if (playing && cur >= N()) cur = 0;
+    acc = 0;
     updatePlayBtn();
   }
 
-  function setTime(v) {
-    t = clamp(v, 0, duration);
-    applyScene(t);
-    applyCamera(t);
+  function setTime(fr) {
+    cur = clamp(Math.round(fr), 0, N());
+    applyScene(cur);
+    applyCamera(cur);
     updateTimeUI();
     if (!playing) syncProps();
   }
 
   function updateTimeUI() {
-    scrub.value = t;
-    timeLbl.textContent = t.toFixed(2) + ' / ' + duration.toFixed(2) + ' s';
-    var pct = (t / duration) * 100 + '%';
+    scrub.max = N();
+    scrub.value = cur;
+    timeLbl.textContent = 'Frame ' + cur + ' of ' + N() + ' (' + (cur / FPS).toFixed(2) + ' s)';
+    if (document.activeElement !== frameIn) frameIn.value = cur;
+    var pct = (cur / N()) * 100 + '%';
     document.querySelectorAll('.ph').forEach(function (n) { n.style.left = pct; });
   }
 
@@ -530,22 +804,25 @@
     var dt = clamp((now - last) / 1000, 0, 0.1);
     last = now;
     if (playing) {
-      t += dt;
-      if (t >= duration) {
-        if (exporting) t = duration;
-        else if (chkLoop.checked) t = t % duration;
-        else { t = duration; setPlaying(false); }
+      acc += dt;
+      var step = Math.floor(acc * FPS);
+      if (step > 0) { acc -= step / FPS; cur += step; }
+      var end = N();
+      if (cur >= end) {
+        if (exporting) { cur = end; playing = false; }
+        else if (chkLoop.checked) cur = cur % end;
+        else { cur = end; setPlaying(false); }
       }
     }
-    if (exporting && playing && t >= duration) stopRecorder();
-    applyScene(t);
-    applyCamera(t);
+    applyScene(cur);
+    applyCamera(cur);
     renderer.render(scene, camera);
+    if (exporting && playing === false && recorder && recorder.state === 'recording') stopRecorder();
     if (!exporting) updateTimeUI();
     requestAnimationFrame(frame);
   }
 
-  // ---------- picking and camera control ----------
+  // ---------- picking and viewport camera ----------
   var pointers = new Map();
   var moved = 0;
   var multi = false;
@@ -588,16 +865,14 @@
     pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
     if (pointers.size === 2) {
       var d = pinchDist();
-      if (pinchPrev > 0 && d > 0) {
-        orbit.radius = clamp(orbit.radius * pinchPrev / d, 3, 40);
-      }
+      if (pinchPrev > 0 && d > 0) orbit.radius = clamp(orbit.radius * pinchPrev / d, 3, 40);
       pinchPrev = d;
       moved += 10;
       return;
     }
     if (pointers.size === 1 && !camLocked()) {
       orbit.theta -= dx * 0.01;
-      orbit.phi = clamp(orbit.phi - dy * 0.01, 0.15, 1.5);
+      orbit.phi = clamp(orbit.phi - dy * 0.01, 0.05, 1.5);
     }
     moved += Math.abs(dx) + Math.abs(dy);
   });
@@ -619,40 +894,64 @@
     orbit.radius = clamp(orbit.radius * (1 + e.deltaY * 0.001), 3, 40);
   }, { passive: false });
 
-  // ---------- property editing ----------
-  function readVals() {
-    function v(f) { return parseFloat(fieldEls[f].value); }
-    return {
-      p: [v('p0'), v('p1'), v('p2')],
-      r: [v('r0'), v('r1'), v('r2')],
-      s: [v('s0'), v('s1'), v('s2')]
-    };
+  var VIEWS = {
+    three: { theta: 0.7, phi: 1.1 },
+    front: { theta: Math.PI / 2, phi: 1.35 },
+    side: { theta: 0, phi: 1.35 },
+    top: { theta: 0, phi: 0.05 }
+  };
+  function setView(name) {
+    var v = VIEWS[name];
+    if (!v) return;
+    orbit.theta = v.theta;
+    orbit.phi = v.phi;
+    orbit.radius = 11;
+    orbit.target.set(0, 1, 0);
+    if (camLocked()) setStatus('Camera keys are on, so the camera follows them. Clear camera keys to use this view.');
+    applyCamera(cur);
   }
 
-  function onFieldInput() {
+  // ---------- editing the selected object ----------
+  function readFields(base) {
+    var out = { p: [], r: [], s: [] };
+    ['p', 'r', 's'].forEach(function (g) {
+      for (var i = 0; i < 3; i++) {
+        out[g][i] = num(fieldEls[g + i].value, base[g][i]);
+      }
+    });
+    out.s = out.s.map(function (v) { return clamp(v, 0.05, 20); });
+    return out;
+  }
+
+  function onField(e) {
     var obj = getSel();
     if (!obj || exporting) return;
-    var vals = readVals();
-    var ui = ['p0', 'p1', 'p2', 'r0', 'r1', 'r2', 's0', 's1', 's2'];
-    ui.forEach(function (f) { outEls[f].textContent = Number(fieldEls[f].value).toFixed(2); });
+    var f = e.target.dataset.f;
+    if (f && f.charAt(0) === 's' && uniform.checked) {
+      var v = clamp(num(e.target.value, 1), 0.05, 20);
+      fieldEls.s0.value = v;
+      fieldEls.s1.value = v;
+      fieldEls.s2.value = v;
+    }
+    var tr = transformAt(obj, cur);
+    var vals = readFields(tr);
+    commit('field');
     if (obj.keys.length) {
-      var existing = keyAt(obj.keys, t);
-      var hadKey = !!existing;
-      upsertKey(obj.keys, { t: r2(t), p: vals.p, r: vals.r, s: vals.s, ease: existing ? existing.ease : lastEase });
-      if (!hadKey) refreshLists();
+      var had = !!keyAt(obj.keys, cur);
+      var existing = keyAt(obj.keys, cur);
+      upsertKey(obj.keys, { fr: cur, p: vals.p, r: vals.r, s: vals.s, ease: existing ? existing.ease : lastEase });
+      if (!had) refreshLists();
     } else {
       obj.base = vals;
     }
-    applyScene(t);
+    applyScene(cur);
   }
-
-  Object.keys(fieldEls).forEach(function (f) {
-    fieldEls[f].addEventListener('input', onFieldInput);
-  });
+  document.querySelectorAll('[data-f]').forEach(function (n) { n.addEventListener('input', onField); });
 
   pName.addEventListener('input', function () {
     var obj = getSel();
     if (!obj) return;
+    commit('name');
     obj.name = pName.value.slice(0, 24) || obj.name;
     refreshLists();
   });
@@ -660,57 +959,95 @@
   pColor.addEventListener('input', function () {
     var obj = getSel();
     if (!obj) return;
+    commit('color');
     obj.color = pColor.value;
-    obj.group.userData.mat.color.set(obj.color);
+    applyMaterial(obj);
+  });
+
+  function matInput(fn) {
+    return function () {
+      var obj = getSel();
+      if (!obj) return;
+      commit('mat');
+      fn(obj);
+      applyMaterial(obj);
+    };
+  }
+  mRough.addEventListener('input', matInput(function (o) { o.mat.rough = clamp(+mRough.value, 0, 1); }));
+  mMetal.addEventListener('input', matInput(function (o) { o.mat.metal = clamp(+mMetal.value, 0, 1); }));
+  mEmC.addEventListener('input', matInput(function (o) { o.mat.emissive = hexOk(mEmC.value, '#000000'); }));
+  mEmI.addEventListener('input', matInput(function (o) { o.mat.emis = clamp(+mEmI.value, 0, 3); }));
+  [mRough, mMetal, mEmI].forEach(function (el) {
+    el.addEventListener('input', function () { setVal(el, el.value); });
   });
 
   pPreset.addEventListener('change', function () {
     var obj = getSel();
     if (!obj) return;
+    commit(null);
     obj.preset = pPreset.value;
-    applyScene(t);
+    applyScene(cur);
   });
+  pPreset.addEventListener('keydown', function (e) { e.stopPropagation(); });
 
   pEase.addEventListener('change', function () {
     lastEase = pEase.value;
     var obj = getSel();
-    if (sel === 'cam') {
-      var ck = keyAt(camKeys, t);
-      if (ck) ck.ease = lastEase;
-    } else if (obj) {
-      var k = keyAt(obj.keys, t);
-      if (k) k.ease = lastEase;
-    }
+    var list = sel === 'cam' ? camKeys : (obj ? obj.keys : null);
+    var k = list ? keyAt(list, cur) : null;
+    if (k) { commit(null); k.ease = lastEase; }
   });
 
   $('btnKey').addEventListener('click', function () {
     var obj = getSel();
     if (!obj) return;
-    var tr = transformAt(obj, t);
-    var existing = keyAt(obj.keys, t);
+    commit(null);
+    var tr = transformAt(obj, cur);
+    var existing = keyAt(obj.keys, cur);
     upsertKey(obj.keys, {
-      t: r2(t),
+      fr: cur,
       p: tr.p.slice(), r: tr.r.slice(), s: tr.s.slice(),
       ease: existing ? existing.ease : lastEase
     });
     changed();
-    setStatus('Key saved at ' + t.toFixed(2) + ' s.');
+    setStatus('Key saved at frame ' + cur + '.');
   });
+
+  $('btnKeyDel').addEventListener('click', removeKeyAtFrame);
+  function removeKeyAtFrame() {
+    var keys = null;
+    if (sel === 'cam') keys = camKeys;
+    else if (getSel()) keys = getSel().keys;
+    if (!keys) { setStatus('Select an object or the camera first.'); return; }
+    var idx = -1;
+    for (var i = 0; i < keys.length; i++) if (keys[i].fr === cur) { idx = i; break; }
+    if (idx < 0) { setStatus('No key on this frame for this selection.'); return; }
+    commit(null);
+    keys.splice(idx, 1);
+    changed();
+    syncProps();
+    setStatus('Key removed.');
+  }
 
   $('btnClearKeys').addEventListener('click', function () {
     var obj = getSel();
     if (!obj) return;
-    var tr = transformAt(obj, t);
+    commit(null);
+    var tr = transformAt(obj, cur);
     obj.base = { p: tr.p.slice(), r: tr.r.slice(), s: tr.s.slice() };
     obj.keys = [];
     changed();
     syncProps();
-    setStatus('Keys cleared for this object.');
+    setStatus('All keys removed for this object.');
   });
 
-  $('btnDup').addEventListener('click', function () {
+  $('btnUndo').addEventListener('click', undo);
+  $('btnRedo').addEventListener('click', redo);
+  $('btnDup').addEventListener('click', duplicateSelected);
+  function duplicateSelected() {
     var obj = getSel();
-    if (!obj) return;
+    if (!obj || exporting) return;
+    commit(null);
     var copyKeys = deepCopy(obj.keys);
     copyKeys.forEach(function (k) { k.p[0] += 1.2; });
     var base = deepCopy(obj.base);
@@ -718,165 +1055,254 @@
     var copy = addObject(obj.type, {
       name: obj.name.slice(0, 18) + ' copy',
       color: obj.color,
+      mat: deepCopy(obj.mat),
       preset: obj.preset,
       base: base,
       keys: copyKeys
     });
     select(copy.id);
-    applyScene(t);
+    applyScene(cur);
     setStatus('Duplicated.');
-  });
+  }
 
-  $('btnDel').addEventListener('click', function () {
+  $('btnDel').addEventListener('click', deleteSelected);
+  function deleteSelected() {
     var obj = getSel();
-    if (!obj) return;
+    if (!obj || exporting) return;
+    commit(null);
     removeObject(obj);
     changed();
     syncProps();
-    setStatus('Deleted.');
-  });
-
-  $('btnKeyDel').addEventListener('click', deleteKeyAtPlayhead);
-  function deleteKeyAtPlayhead() {
-    var keys = null;
-    if (sel === 'cam') keys = camKeys;
-    else if (getSel()) keys = getSel().keys;
-    if (!keys) { setStatus('Select an object or the camera first.'); return; }
-    var idx = -1;
-    for (var i = 0; i < keys.length; i++) if (Math.abs(keys[i].t - t) < KEY_TOL) { idx = i; break; }
-    if (idx < 0) { setStatus('No key at the playhead for this selection.'); return; }
-    keys.splice(idx, 1);
-    changed();
-    syncProps();
-    setStatus('Key removed.');
+    setStatus('Deleted. Undo brings it back.');
   }
 
+  function addShape(type) {
+    if (exporting) return;
+    commit(null);
+    var obj = addObject(type);
+    select(obj.id);
+    applyScene(cur);
+    setStatus(obj.name + ' added.');
+  }
+
+  // ---------- lights ----------
+  function readLights() {
+    return {
+      ambC: hexOk($('lAmbC').value, '#ffffff'),
+      ambI: clamp(num($('lAmbI').value, 0.55), 0, 2),
+      sunC: hexOk($('lSunC').value, '#ffffff'),
+      sunI: clamp(num($('lSunI').value, 1.1), 0, 3),
+      az: clamp(num($('lAz').value, 40), 0, 360),
+      el: clamp(num($('lEl').value, 55), 5, 89),
+      shadow: $('lShadow').checked
+    };
+  }
+  ['lAmbC', 'lAmbI', 'lSunC', 'lSunI', 'lAz', 'lEl', 'lShadow'].forEach(function (id) {
+    $(id).addEventListener('input', function () {
+      commit('light');
+      lights = readLights();
+      applyLights();
+      setVal($(id), $(id).value);
+    });
+  });
+
+  // ---------- camera buttons ----------
   $('btnCamKey').addEventListener('click', function () {
-    var c = camAt(t);
-    if (!c) {
-      c = { p: orbitPos().toArray(), r: orbit.target.toArray(), f: currentFov };
-    }
-    var existing = keyAt(camKeys, t);
+    commit(null);
+    var c = camAt(cur);
+    if (!c) c = { p: orbitPos().toArray(), r: orbit.target.toArray(), f: currentFov };
+    var existing = keyAt(camKeys, cur);
     upsertKey(camKeys, {
-      t: r2(t),
+      fr: cur,
       p: c.p.slice(),
       r: c.r.slice(),
       f: c.f,
       ease: existing ? existing.ease : lastEase
     });
     changed();
-    setStatus('Camera key saved at ' + t.toFixed(2) + ' s.');
+    setStatus('Camera key saved at frame ' + cur + '.');
   });
 
   $('btnCamClear').addEventListener('click', function () {
+    commit(null);
     camKeys = [];
     changed();
-    setStatus('Camera keys cleared. You can orbit by dragging the scene.');
+    setStatus('Camera keys cleared. You can move the view by dragging the scene.');
   });
 
   document.querySelectorAll('[data-cam]').forEach(function (b) {
-    b.addEventListener('click', function () { camPreset(b.dataset.cam); });
+    b.addEventListener('click', function () { commit(null); camPreset(b.dataset.cam); });
   });
 
-  document.querySelectorAll('[data-add]').forEach(function (b) {
-    b.addEventListener('click', function () {
-      var obj = addObject(b.dataset.add);
-      select(obj.id);
-      applyScene(t);
-      setStatus(obj.name + ' added.');
+  document.querySelectorAll('[data-view]').forEach(function (b) {
+    b.addEventListener('click', function () { setView(b.dataset.view); });
+  });
+
+  // ---------- shape library ----------
+  function buildLibrary() {
+    GROUPS.forEach(function (gr) {
+      var box = $(gr[0] === 'basic' ? 'libBasic' : gr[0] === 'props' ? 'libProps' : 'libChars');
+      Object.keys(LIB).forEach(function (type) {
+        if (LIB[type].group !== gr[0]) return;
+        var b = document.createElement('button');
+        b.textContent = LIB[type].label;
+        b.setAttribute('data-add', type);
+        b.addEventListener('click', function () { addShape(type); });
+        box.appendChild(b);
+      });
     });
-  });
-
-  pPreset.addEventListener('keydown', function (e) { e.stopPropagation(); });
+  }
 
   // ---------- transport ----------
-  btnPlay.addEventListener('click', function () { setPlaying(!playing); });
+  btnPlay.addEventListener('click', function () { if (!exporting) setPlaying(!playing); });
   $('btnStop').addEventListener('click', function () {
+    if (exporting) return;
     setPlaying(false);
     setTime(0);
   });
+  function stepFrame(d) {
+    if (exporting) return;
+    setPlaying(false);
+    setTime(cur + d);
+  }
+  $('btnPrevF').addEventListener('click', function () { stepFrame(-1); });
+  $('btnNextF').addEventListener('click', function () { stepFrame(1); });
+
+  function keyFramesInScope() {
+    var obj = getSel();
+    var list = [];
+    if (sel === 'cam') list = camKeys;
+    else if (obj) list = obj.keys;
+    else objects.forEach(function (o) { list = list.concat(o.keys); });
+    return list.map(function (k) { return k.fr; });
+  }
+  $('btnPrevK').addEventListener('click', function () {
+    var frs = keyFramesInScope().filter(function (f) { return f < cur; });
+    if (!frs.length) { setStatus('No earlier key.'); return; }
+    setPlaying(false);
+    setTime(Math.max.apply(null, frs));
+  });
+  $('btnNextK').addEventListener('click', function () {
+    var frs = keyFramesInScope().filter(function (f) { return f > cur; });
+    if (!frs.length) { setStatus('No later key.'); return; }
+    setPlaying(false);
+    setTime(Math.min.apply(null, frs));
+  });
+
   scrub.addEventListener('input', function () {
+    if (exporting) return;
     setPlaying(false);
     setTime(parseFloat(scrub.value));
   });
+  frameIn.addEventListener('change', function () {
+    if (exporting) return;
+    setPlaying(false);
+    setTime(num(frameIn.value, cur));
+  });
   durInput.addEventListener('change', function () {
-    var v = parseFloat(durInput.value);
-    duration = clamp(isFinite(v) ? v : 4, 1, 60);
+    if (exporting) return;
+    duration = clamp(num(durInput.value, 4), 1, 60);
     durInput.value = duration;
-    scrub.max = duration;
-    setTime(t);
+    setTime(cur);
     buildTracks();
     updateTimeUI();
   });
 
   document.addEventListener('keydown', function (e) {
     var tag = (e.target && e.target.tagName) || '';
+    var mod = e.ctrlKey || e.metaKey;
+    if (mod && !e.altKey && (e.key === 'z' || e.key === 'Z') && !e.shiftKey && tag !== 'INPUT') { e.preventDefault(); undo(); return; }
+    if (mod && !e.altKey && ((e.key === 'y' || e.key === 'Y') || ((e.key === 'z' || e.key === 'Z') && e.shiftKey)) && tag !== 'INPUT') { e.preventDefault(); redo(); return; }
+    if (mod && (e.key === 'd' || e.key === 'D') && tag !== 'INPUT') { e.preventDefault(); duplicateSelected(); return; }
     if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
-    if (e.code === 'Space') { e.preventDefault(); setPlaying(!playing); }
-    if ((e.key === 'Delete' || e.key === 'Backspace') && getSel()) {
-      e.preventDefault();
-      $('btnDel').click();
-    }
+    if (e.code === 'Space') { e.preventDefault(); if (!exporting) setPlaying(!playing); }
+    if (e.key === 'ArrowLeft') { e.preventDefault(); stepFrame(-1); }
+    if (e.key === 'ArrowRight') { e.preventDefault(); stepFrame(1); }
+    if ((e.key === 'Delete' || e.key === 'Backspace') && getSel()) { e.preventDefault(); deleteSelected(); }
   });
 
-  // ---------- save and load ----------
+  // ---------- save, open and restore ----------
   function serialize() {
-    return {
-      format: '3d-scene-studio',
-      version: 1,
-      duration: duration,
-      objects: objects.map(function (o) {
-        return {
-          name: o.name, type: o.type, color: o.color, preset: o.preset,
-          base: deepCopy(o.base), keys: deepCopy(o.keys)
-        };
-      }),
-      cameraKeys: deepCopy(camKeys)
-    };
+    var s = stateOf();
+    s.format = '3d-scene-studio';
+    s.version = 2;
+    s.fps = FPS;
+    return s;
   }
 
-  function validKey(k, withScale) {
-    if (!k || typeof k.t !== 'number' || !isFinite(k.t)) return false;
-    if (!Array.isArray(k.p) || k.p.length !== 3) return false;
-    if (!Array.isArray(k.r) || k.r.length !== 3) return false;
-    if (withScale && (!Array.isArray(k.s) || k.s.length !== 3)) return false;
-    if (EASE[k.ease] === undefined) k.ease = 'ease';
-    return true;
-  }
-
-  function clearScene() {
-    objects.slice().forEach(function (o) {
-      scene.remove(o.group);
-      disposeGroup(o.group);
+  function normKeys(list, isCam) {
+    if (!Array.isArray(list)) return [];
+    var out = [];
+    list.forEach(function (k) {
+      if (!k || !Array.isArray(k.p) || k.p.length !== 3) return;
+      var fr = typeof k.fr === 'number' ? k.fr : (typeof k.t === 'number' ? Math.round(k.t * FPS) : NaN);
+      if (!isFinite(fr)) return;
+      var key = {
+        fr: Math.max(0, Math.round(fr)),
+        p: vec(k.p, [0, 0, 0]),
+        r: vec(k.r, [0, 0, 0]),
+        ease: EASE[k.ease] ? k.ease : 'ease'
+      };
+      if (isCam) key.f = clamp(num(k.f, 45), 10, 120);
+      else key.s = vec(k.s, [1, 1, 1]);
+      out.push(key);
     });
-    objects.length = 0;
-    sel = null;
+    out.sort(function (a, b) { return a.fr - b.fr; });
+    return out.filter(function (k, i) { return i === 0 || out[i - 1].fr !== k.fr; });
   }
 
-  function loadScene(data) {
+  function normState(data) {
     if (!data || !Array.isArray(data.objects)) throw new Error('not a scene');
-    clearScene();
-    duration = clamp(Number(data.duration) || 4, 1, 60);
-    durInput.value = duration;
-    scrub.max = duration;
-    camKeys = Array.isArray(data.cameraKeys) ? data.cameraKeys.filter(function (k) { return validKey(k, false); }) : [];
+    var st = {
+      duration: clamp(num(data.duration, 4), 1, 60),
+      lights: data.lights ? {
+        ambC: hexOk(data.lights.ambC, '#ffffff'), ambI: clamp(num(data.lights.ambI, 0.55), 0, 2),
+        sunC: hexOk(data.lights.sunC, '#ffffff'), sunI: clamp(num(data.lights.sunI, 1.1), 0, 3),
+        az: clamp(num(data.lights.az, 40), 0, 360), el: clamp(num(data.lights.el, 55), 5, 89),
+        shadow: data.lights.shadow !== false
+      } : defaultLights(),
+      cameraKeys: normKeys(data.cameraKeys || data.camKeys, true),
+      objects: []
+    };
     data.objects.forEach(function (od) {
-      if (!od || (od.type !== 'character' && !SHAPES[od.type])) return;
-      var base = od.base && Array.isArray(od.base.p) ? od.base : { p: [0, 0, 0], r: [0, 0, 0], s: [1, 1, 1] };
-      var keys = Array.isArray(od.keys) ? od.keys.filter(function (k) { return validKey(k, true); }) : [];
-      addObject(od.type, {
-        name: typeof od.name === 'string' ? od.name.slice(0, 24) : undefined,
-        color: /^#[0-9a-fA-F]{6}$/.test(od.color) ? od.color : undefined,
-        preset: od.preset,
-        base: base,
-        keys: keys
+      if (!od || !LIB[od.type]) return;
+      var m = od.mat || {};
+      st.objects.push({
+        id: typeof od.id === 'number' ? od.id : null,
+        type: od.type,
+        name: typeof od.name === 'string' && od.name.trim() ? od.name.slice(0, 24) : LIB[od.type].label,
+        color: hexOk(od.color, DEFAULT_COLORS[0]),
+        mat: {
+          rough: clamp(num(m.rough, 0.5), 0, 1), metal: clamp(num(m.metal, 0), 0, 1),
+          emissive: hexOk(m.emissive, '#000000'), emis: clamp(num(m.emis, 0), 0, 3)
+        },
+        preset: od.type === 'character' ? (PRESETS[od.preset] ? od.preset : 'idle') : 'none',
+        base: od.base ? { p: vec(od.base.p, [0, 0, 0]), r: vec(od.base.r, [0, 0, 0]), s: vec(od.base.s, [1, 1, 1]) } : defaultBase(0),
+        keys: normKeys(od.keys, false)
       });
     });
-    t = 0;
+    return st;
+  }
+
+  function restoreState(st) {
+    clearScene();
+    duration = st.duration;
+    durInput.value = duration;
+    lights = st.lights;
+    syncLightsUI();
+    applyLights();
+    camKeys = st.cameraKeys;
+    st.objects.forEach(function (o) {
+      addObject(o.type, {
+        id: o.id || null, name: o.name, color: o.color, mat: o.mat,
+        preset: o.preset, base: o.base, keys: o.keys
+      });
+    });
+    cur = clamp(cur, 0, N());
     playing = false;
     updatePlayBtn();
     changed();
-    setTime(0);
+    syncProps();
   }
 
   $('btnSave').addEventListener('click', function () {
@@ -896,11 +1322,13 @@
   $('fileLoad').addEventListener('change', function (e) {
     var f = e.target.files && e.target.files[0];
     e.target.value = '';
-    if (!f) return;
+    if (!f || exporting) return;
     var reader = new FileReader();
     reader.onload = function () {
       try {
-        loadScene(JSON.parse(String(reader.result)));
+        var st = normState(JSON.parse(String(reader.result)));
+        commit(null);
+        restoreState(st);
         setStatus('Scene opened.');
       } catch (err) {
         setStatus('That file could not be opened as a scene.');
@@ -931,12 +1359,13 @@
 
     exporting = true;
     playing = false;
+    setSelectionForExport();
     renderer.setPixelRatio(1);
     renderer.setSize(W, H, false);
     camera.aspect = W / H;
     camera.updateProjectionMatrix();
 
-    var stream = canvas.captureStream(30);
+    var stream = canvas.captureStream(FPS);
     chunks = [];
     recorder = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: 8000000 });
     recorder.ondataavailable = function (e) { if (e.data && e.data.size) chunks.push(e.data); };
@@ -950,21 +1379,29 @@
       a.click();
       a.remove();
       setTimeout(function () { URL.revokeObjectURL(url); }, 10000);
-      window.studio.lastExport = { bytes: blob.size, width: W, height: H, mime: mime };
+      window.studio.lastExport = { bytes: blob.size, width: W, height: H, mime: mime, frames: N(), fps: FPS };
       recorder = null;
       chunks = [];
       exporting = false;
+      grid.visible = true;
       renderer.setPixelRatio(basePR);
       resizeToStage();
       updatePlayBtn();
+      setTime(0);
       setStatus('Video saved to your downloads.', 6000);
     };
 
-    t = 0;
+    cur = 0;
+    acc = 0;
     playing = true;
     recorder.start(250);
     updatePlayBtn();
-    setStatus('Recording the video...', 0);
+    setStatus('Recording the video. It plays in real time, so it takes as long as the timeline.', 0);
+  }
+
+  function setSelectionForExport() {
+    // Export shows the animation only: hide the floor grid while recording.
+    grid.visible = false;
   }
 
   $('btnExport').addEventListener('click', exportVideo);
@@ -972,15 +1409,25 @@
   // ---------- start ----------
   window.studio = {
     count: function () { return objects.length; },
+    ids: function () { return objects.map(function (o) { return o.id; }); },
+    addShape: addShape,
+    select: select,
     exportVideo: exportVideo,
     serialize: serialize,
-    loadScene: loadScene,
+    loadScene: function (data) { commit(null); restoreState(normState(data)); },
     setTime: setTime,
+    getFrame: function () { return cur; },
+    undo: undo,
+    redo: redo,
+    canUndo: function () { return past.length > 0; },
     lastExport: null,
     isExporting: function () { return exporting; }
   };
 
-  addObject('character', { name: 'Character 1', preset: 'walk' });
+  buildLibrary();
+  addObject('character', { name: 'Person 1', preset: 'walk' });
+  applyLights();
+  syncLightsUI();
   resizeToStage();
   changed();
   setTime(0);
