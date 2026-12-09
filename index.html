@@ -14,8 +14,11 @@
     <div class="tb">
       <button id="btnUndo" title="Undo (Ctrl+Z)" disabled>Undo</button>
       <button id="btnRedo" title="Redo (Ctrl+Y)" disabled>Redo</button>
-      <button id="btnDup" title="Duplicate the selected object (Ctrl+D)">Duplicate</button>
-      <button id="btnDel" title="Delete the selected object (Delete key)">Delete</button>
+      <button id="btnCopy" title="Copy the selection (Ctrl+C)">Copy</button>
+      <button id="btnPaste" title="Paste (Ctrl+V)">Paste</button>
+      <button id="btnDup" title="Duplicate the selection (Ctrl+D)">Duplicate</button>
+      <button id="btnSelAll" title="Select every object (Ctrl+A)">Select all</button>
+      <button id="btnDel" title="Delete the selection (Delete key)">Delete</button>
     </div>
     <div class="tb">
       <span class="lbl">View</span>
@@ -32,21 +35,52 @@
         <option value="landscape">Landscape 1920 x 1080</option>
         <option value="portrait">Portrait 1080 x 1920</option>
       </select>
-      <button id="btnExport" class="primary">Export video</button>
+      <button id="btnExport" class="primary" title="Export starts from the first frame of the timeline">Export video</button>
     </div>
   </header>
 
   <aside id="left" class="panel">
-    <h2>Shape library</h2>
-    <p class="hint">Tap a shape to add it to the scene.</p>
-    <h3>Basic shapes</h3>
-    <div id="libBasic" class="grid2"></div>
-    <h3>Detailed props</h3>
-    <div id="libProps" class="grid2"></div>
-    <h3>Characters</h3>
-    <div id="libChars" class="grid2"></div>
-    <h2>Scene objects</h2>
-    <div id="objList"></div>
+    <details open>
+      <summary>Shape library</summary>
+      <p class="hint">Tap a shape to add it to the scene.</p>
+      <h3>Basic shapes</h3>
+      <div id="libBasic" class="grid2"></div>
+      <h3>Detailed props</h3>
+      <div id="libProps" class="grid2"></div>
+      <h3>Characters</h3>
+      <div id="libChars" class="grid2"></div>
+    </details>
+
+    <details open>
+      <summary>My library</summary>
+      <p class="hint">Saved in this browser, so it works offline. Select objects in the scene, name them, then Save.</p>
+      <label>Name for this set
+        <input id="libName" type="text" maxlength="30" placeholder="For example: Tree and bench">
+      </label>
+      <button id="btnLibSave" class="stack">Save selection to My library</button>
+      <div id="libList" class="lib-list"></div>
+    </details>
+
+    <details open>
+      <summary>Scene objects</summary>
+      <label class="inline"><input type="checkbox" id="chkMulti"> Tap to add more objects (multi-select)</label>
+      <p class="hint">On a computer, hold Shift or Ctrl and click. On a phone, turn on the box above, then tap.</p>
+      <div id="objList"></div>
+    </details>
+
+    <details>
+      <summary>Keyboard shortcuts</summary>
+      <ul class="shortcuts">
+        <li><kbd>Ctrl</kbd> + <kbd>C</kbd> copy, <kbd>Ctrl</kbd> + <kbd>V</kbd> paste</li>
+        <li><kbd>Ctrl</kbd> + <kbd>D</kbd> duplicate</li>
+        <li><kbd>Ctrl</kbd> + <kbd>A</kbd> select all</li>
+        <li><kbd>Delete</kbd> or <kbd>Backspace</kbd> delete selection</li>
+        <li><kbd>Ctrl</kbd> + <kbd>Z</kbd> undo, <kbd>Ctrl</kbd> + <kbd>Y</kbd> redo</li>
+        <li><kbd>Shift</kbd> or <kbd>Ctrl</kbd> + click add or remove an object from the selection</li>
+        <li><kbd>Space</kbd> play or stop, <kbd>Left</kbd> / <kbd>Right</kbd> step frames</li>
+        <li><kbd>Esc</kbd> clear the selection</li>
+      </ul>
+    </details>
   </aside>
 
   <main id="stage">
@@ -58,20 +92,39 @@
       <summary>Selected object</summary>
       <p id="noSel" class="hint">Tap an object in the scene or in the list to edit it.</p>
       <div id="objProps" hidden>
+        <p id="multiNote" class="hint" hidden></p>
         <label>Name
           <input id="pName" type="text" maxlength="24">
         </label>
         <label>Colour
           <input id="pColor" type="color" value="#ff7a59">
         </label>
+        <div class="palette-box">
+          <label>Palette
+            <select id="palSel" aria-label="Colour palette"></select>
+          </label>
+          <div id="swatches" class="swatches" aria-label="Palette colours"></div>
+        </div>
         <p id="animNote" class="hint" hidden>This object has keys. Changes are saved as a key at the current frame.</p>
 
         <fieldset>
           <legend>Position</legend>
+          <label class="inline"><input type="checkbox" id="chkSnap"> Snap to grid</label>
+          <label class="inline">Step
+            <input type="number" id="snapStep" min="0.05" max="10" step="0.05" value="0.5"></label>
           <div class="xyz">
             <label>X<input type="number" data-f="p0" step="0.05"></label>
             <label>Y<input type="number" data-f="p1" step="0.05"></label>
             <label>Z<input type="number" data-f="p2" step="0.05"></label>
+          </div>
+          <h3>Nudge</h3>
+          <div class="nudge">
+            <button data-nudge="x-" title="Left (X)">X -</button>
+            <button data-nudge="x+" title="Right (X)">X +</button>
+            <button data-nudge="y-" title="Down (Y)">Y -</button>
+            <button data-nudge="y+" title="Up (Y)">Y +</button>
+            <button data-nudge="z-" title="Back (Z)">Z -</button>
+            <button data-nudge="z+" title="Forward (Z)">Z +</button>
           </div>
         </fieldset>
         <fieldset>
@@ -122,12 +175,13 @@
           <label>Easing to the next key
             <select id="pEase">
               <option value="linear">Linear</option>
-              <option value="ease">Ease</option>
+              <option value="ease">Smooth</option>
               <option value="bounce">Bounce</option>
               <option value="elastic">Elastic</option>
               <option value="overshoot">Overshoot</option>
             </select>
           </label>
+          <p class="hint">Each key has its own easing. It applies from that key to the next one, in preview and in export.</p>
           <div class="grid2">
             <button id="btnKey">Key this frame</button>
             <button id="btnKeyDel">Remove key here</button>
@@ -177,6 +231,7 @@
   <footer id="timeline">
     <div class="transport">
       <button id="btnPlay" class="primary">Play</button>
+      <button id="btnPreview" title="Play the timeline in the scene before you export">Preview</button>
       <button id="btnStop">Stop</button>
       <button id="btnPrevF" title="Previous frame (Left arrow)">Frame back</button>
       <button id="btnNextF" title="Next frame (Right arrow)">Frame forward</button>
@@ -189,6 +244,7 @@
         <input type="number" id="frameIn" min="0" step="1" value="0"></label>
       <span id="timeLbl">Frame 0 of 120 (0.00 s)</span>
     </div>
+    <p class="hint">Preview plays the timeline in the scene. Export video always starts from the first frame of the timeline.</p>
     <input type="range" id="scrub" min="0" max="120" step="1" value="0" aria-label="Playhead">
     <div id="tracks"></div>
   </footer>

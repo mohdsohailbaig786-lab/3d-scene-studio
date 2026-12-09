@@ -273,7 +273,63 @@ output {
   pointer-events: none;
 }
 
+/* palettes */
+.palette-box { margin: 6px 0; }
+.swatches {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 6px;
+  margin-top: 6px;
+}
+button.swatch {
+  min-height: 40px;
+  padding: 0;
+  border: 2px solid #323a47;
+  border-radius: 10px;
+}
+button.swatch:hover { border-color: var(--accent); }
+
+/* nudge buttons */
+.nudge {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+  margin-top: 4px;
+}
+.nudge button { min-height: 40px; padding: 4px 6px; }
+
+/* My library */
+.lib-list { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
+.librow {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 6px;
+  align-items: stretch;
+}
+.libadd {
+  text-align: left;
+  min-height: 40px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.libdel { min-height: 40px; color: var(--muted); }
+
+/* keyboard shortcut list */
+.shortcuts { margin: 4px 0 0; padding-left: 18px; color: var(--muted); font-size: 13px; }
+.shortcuts li { margin: 5px 0; }
+kbd {
+  background: #12151b;
+  border: 1px solid var(--line);
+  border-bottom-width: 2px;
+  border-radius: 5px;
+  padding: 0 5px;
+  font: 12px ui-monospace, Menlo, Consolas, monospace;
+  color: var(--text);
+}
+
 @media (max-width: 900px) {
+  .swatches { grid-template-columns: repeat(5, minmax(0, 1fr)); }
   #app {
     height: auto;
     min-height: 100vh;

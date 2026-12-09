@@ -47,6 +47,14 @@
     }
   };
   var PRESETS = { none: 'None', idle: 'Idle', walk: 'Walk', wave: 'Wave', jump: 'Jump', spin: 'Spin' };
+  var PALETTES = {
+    warm: { label: 'Warm', colors: ['#ff7a59', '#ffb347', '#ffd166', '#ef476f', '#8c2f39'] },
+    cool: { label: 'Cool', colors: ['#4fb3ff', '#06d6a0', '#118ab2', '#073b4c', '#caf0f8'] },
+    earth: { label: 'Earth', colors: ['#6b4a2b', '#a68a64', '#606c38', '#283618', '#dda15e'] },
+    neon: { label: 'Neon', colors: ['#ff00c8', '#00f5d4', '#fee440', '#9b5de5', '#00bbf9'] },
+    greys: { label: 'Greys', colors: ['#f8f9fa', '#ced4da', '#868e96', '#495057', '#212529'] }
+  };
+  var LIB_KEY = '3d-scene-studio.my-library.v1';
 
   // ---------- 3D building blocks ----------
   function std(color, rough, metal) {
@@ -321,7 +329,12 @@
   var exporting = false;
   var recorder = null;
   var chunks = [];
-  var sel = null;            // object id, 'cam', or null
+  var sel = null;            // primary object id, 'cam', or null
+  var selMany = [];          // every selected object id (multi-select)
+  var multiMode = false;     // tap adds/removes objects from the selection (for phones)
+  var clip = null;           // copied objects (positions relative to their centre)
+  var pasteCount = 0;
+  var previewing = false;    // play-through before export
   var lastEase = 'ease';
   var typeCount = {};
   var currentFov = 45;
@@ -408,7 +421,8 @@
     scene.remove(obj.group);
     disposeGroup(obj.group);
     objects.splice(objects.indexOf(obj), 1);
-    if (sel === obj.id) sel = null;
+    selMany = selMany.filter(function (id) { return id !== obj.id; });
+    if (sel === obj.id) sel = selMany.length ? selMany[selMany.length - 1] : null;
   }
 
   function clearScene() {
@@ -418,6 +432,22 @@
     });
     objects.length = 0;
     sel = null;
+    selMany = [];
+  }
+
+  function objById(id) {
+    for (var i = 0; i < objects.length; i++) if (objects[i].id === id) return objects[i];
+    return null;
+  }
+  // All selected objects (empty when only the camera or nothing is selected).
+  function selObjs() {
+    return selMany.map(objById).filter(Boolean);
+  }
+  function snapOn() { return !!$('chkSnap').checked; }
+  function stepVal() { return clamp(num($('snapStep').value, 0.5), 0.05, 10); }
+  function snapV(v) {
+    var s = stepVal();
+    return Math.round(v / s) * s;
   }
 
   // ---------- keys (frame numbers) ----------
@@ -588,20 +618,26 @@
     }
     objects.forEach(function (o) {
       var b = document.createElement('button');
-      b.className = 'item' + (sel === o.id ? ' on' : '');
+      b.className = 'item' + (selMany.indexOf(o.id) >= 0 ? ' on' : '');
       b.textContent = o.name + (o.keys.length ? ' (' + o.keys.length + ' keys)' : '');
-      b.addEventListener('click', function () { select(o.id); });
+      b.addEventListener('click', function (e) {
+        if (e.shiftKey || e.ctrlKey || e.metaKey || multiMode) toggleSelect(o.id);
+        else select(o.id);
+      });
       objList.appendChild(b);
     });
   }
 
   function trackRow(id, label, keys) {
     var row = document.createElement('div');
-    row.className = 'trow' + (sel === id ? ' on' : '');
+    row.className = 'trow' + (sel === id || selMany.indexOf(id) >= 0 ? ' on' : '');
     var lb = document.createElement('button');
     lb.className = 'tlabel';
     lb.textContent = label;
-    lb.addEventListener('click', function () { select(id); });
+    lb.addEventListener('click', function (e) {
+      if (e.shiftKey || e.ctrlKey || e.metaKey || multiMode) toggleSelect(id);
+      else select(id);
+    });
     var bar = document.createElement('div');
     bar.className = 'tbar';
     bar.addEventListener('pointerdown', function (e) {
@@ -645,6 +681,9 @@
     noSel.textContent = sel === 'cam'
       ? 'Camera selected. Use the camera buttons below.'
       : 'Tap an object in the scene or in the list to edit it.';
+    var n = selObjs().length;
+    $('multiNote').hidden = n < 2;
+    $('multiNote').textContent = n + ' objects selected. Position, rotation, scale, colour and delete apply to all of them. The first one shows its values.';
   }
 
   function setVal(el, v) {
@@ -705,8 +744,30 @@
 
   function select(id) {
     sel = id;
+    selMany = typeof id === 'number' ? [id] : [];
     refreshLists();
     syncProps();
+  }
+  // Add or remove one object from the selection (shift/ctrl click, or the "several" switch on phones).
+  function toggleSelect(id) {
+    if (typeof id !== 'number') return;
+    var i = selMany.indexOf(id);
+    if (i >= 0) {
+      selMany.splice(i, 1);
+      sel = selMany.length ? selMany[selMany.length - 1] : null;
+    } else {
+      selMany.push(id);
+      sel = id;
+    }
+    refreshLists();
+    syncProps();
+  }
+  function selectAll() {
+    selMany = objects.map(function (o) { return o.id; });
+    sel = selMany.length ? selMany[selMany.length - 1] : null;
+    refreshLists();
+    syncProps();
+    setStatus(selMany.length + ' objects selected.');
   }
 
   // ---------- undo and redo ----------
@@ -766,10 +827,30 @@
   function updatePlayBtn() {
     btnPlay.textContent = playing ? 'Pause' : 'Play';
     btnPlay.disabled = exporting;
+    $('btnPreview').disabled = exporting;
+    $('btnExport').disabled = exporting;
+  }
+
+  // Preview: plays the whole timeline once in the viewport, with the grid hidden as in the video.
+  function startPreview() {
+    if (exporting) return;
+    previewing = true;
+    grid.visible = false;
+    playing = false;
+    cur = 0;
+    acc = 0;
+    playing = true;
+    updatePlayBtn();
+    setStatus('Preview playing. Press Stop to end it.', 0);
+  }
+  function endPreview() {
+    previewing = false;
+    grid.visible = true;
   }
 
   function setPlaying(v) {
     if (exporting) { if (v === false) { playing = false; updatePlayBtn(); } return; }
+    if (v === false && previewing) endPreview();
     playing = !!v;
     if (playing && cur >= N()) cur = 0;
     acc = 0;
@@ -810,6 +891,7 @@
       var end = N();
       if (cur >= end) {
         if (exporting) { cur = end; playing = false; }
+        else if (previewing) { cur = end; setPlaying(false); setStatus('Preview finished. Press Export video when ready.'); }
         else if (chkLoop.checked) cur = cur % end;
         else { cur = end; setPlaying(false); }
       }
@@ -836,7 +918,7 @@
     return Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
   }
 
-  function pick(cx, cy) {
+  function pick(cx, cy, additive) {
     var rect = canvas.getBoundingClientRect();
     ndc.x = ((cx - rect.left) / rect.width) * 2 - 1;
     ndc.y = -((cy - rect.top) / rect.height) * 2 + 1;
@@ -845,9 +927,12 @@
     for (var i = 0; i < hits.length; i++) {
       var o = hits[i].object;
       while (o && o.userData.objId === undefined) o = o.parent;
-      if (o) { select(o.userData.objId); return; }
+      if (o) {
+        if (additive) toggleSelect(o.userData.objId); else select(o.userData.objId);
+        return;
+      }
     }
-    select(null);
+    if (!additive) select(null);
   }
 
   canvas.addEventListener('pointerdown', function (e) {
@@ -881,7 +966,7 @@
     var wasOne = pointers.size === 1;
     pointers.delete(e.pointerId);
     if (wasOne && pointers.size === 0 && !multi && moved < 6 && e.type === 'pointerup' && !exporting) {
-      pick(e.clientX, e.clientY);
+      pick(e.clientX, e.clientY, !!(e.shiftKey || e.ctrlKey || e.metaKey || multiMode));
     }
     if (pointers.size === 0) multi = false;
   }
@@ -923,29 +1008,93 @@
     return out;
   }
 
+  // Writes a full transform for one object at the current frame (as a key, or as its resting place).
+  function setTransformAt(o, nv) {
+    if (o.keys.length) {
+      var existing = keyAt(o.keys, cur);
+      upsertKey(o.keys, { fr: cur, p: nv.p, r: nv.r, s: nv.s, ease: existing ? existing.ease : lastEase });
+      return !existing;
+    }
+    o.base = { p: nv.p, r: nv.r, s: nv.s };
+    return false;
+  }
+
+  // Applies a change of some fields to every selected object. Moves and turns add the change;
+  // scale multiplies, so a group keeps its proportions.
+  function applyFieldChange(obj, tr, vals, fieldsChanged) {
+    var targets = selObjs();
+    if (targets.indexOf(obj) < 0) targets = [obj];
+    var added = false;
+    commit('field');
+    targets.forEach(function (o) {
+      var nv;
+      if (targets.length === 1) {
+        nv = { p: vals.p.slice(), r: vals.r.slice(), s: vals.s.slice() };
+      } else {
+        var otr = transformAt(o, cur);
+        nv = { p: otr.p.slice(), r: otr.r.slice(), s: (otr.s || [1, 1, 1]).slice() };
+        fieldsChanged.forEach(function (k) {
+          var g = k.charAt(0), i = +k.charAt(1);
+          var oldV = tr[g][i], newV = vals[g][i];
+          if (g === 's') nv.s[i] = clamp(oldV ? nv.s[i] * (newV / oldV) : newV, 0.05, 20);
+          else nv[g][i] = nv[g][i] + (newV - oldV);
+        });
+      }
+      if (snapOn()) nv.p = nv.p.map(function (v, i) { return fieldsChanged.indexOf('p' + i) >= 0 || targets.length > 1 ? snapV(v) : v; });
+      if (setTransformAt(o, nv)) added = true;
+    });
+    if (added) refreshLists();
+    applyScene(cur);
+  }
+
   function onField(e) {
     var obj = getSel();
     if (!obj || exporting) return;
     var f = e.target.dataset.f;
+    var changedF = [f];
     if (f && f.charAt(0) === 's' && uniform.checked) {
       var v = clamp(num(e.target.value, 1), 0.05, 20);
       fieldEls.s0.value = v;
       fieldEls.s1.value = v;
       fieldEls.s2.value = v;
+      changedF = ['s0', 's1', 's2'];
     }
     var tr = transformAt(obj, cur);
     var vals = readFields(tr);
-    commit('field');
-    if (obj.keys.length) {
-      var had = !!keyAt(obj.keys, cur);
-      var existing = keyAt(obj.keys, cur);
-      upsertKey(obj.keys, { fr: cur, p: vals.p, r: vals.r, s: vals.s, ease: existing ? existing.ease : lastEase });
-      if (!had) refreshLists();
-    } else {
-      obj.base = vals;
+    if (snapOn() && f && f.charAt(0) === 'p') {
+      var i = +f.charAt(1);
+      vals.p[i] = snapV(vals.p[i]);
+      fieldEls[f].value = r3(vals.p[i]);
     }
-    applyScene(cur);
+    applyFieldChange(obj, tr, vals, changedF);
   }
+
+  // Nudge buttons: move every selected object one grid step along an axis.
+  function nudge(axis, dir) {
+    if (exporting) return;
+    var targets = selObjs();
+    if (!targets.length) { var one = getSel(); if (one) targets = [one]; }
+    if (!targets.length) { setStatus('Select an object first.'); return; }
+    var d = dir * stepVal();
+    commit(null);
+    var added = false;
+    targets.forEach(function (o) {
+      var otr = transformAt(o, cur);
+      var nv = { p: otr.p.slice(), r: otr.r.slice(), s: (otr.s || [1, 1, 1]).slice() };
+      nv.p[axis] = nv.p[axis] + d;
+      if (snapOn()) nv.p[axis] = snapV(nv.p[axis]);
+      if (setTransformAt(o, nv)) added = true;
+    });
+    if (added) refreshLists();
+    applyScene(cur);
+    syncProps();
+  }
+  document.querySelectorAll('[data-nudge]').forEach(function (b) {
+    b.addEventListener('click', function () {
+      var code = b.dataset.nudge;   // e.g. "x-" or "y+"
+      nudge({ x: 0, y: 1, z: 2 }[code.charAt(0)], code.charAt(1) === '+' ? 1 : -1);
+    });
+  });
   document.querySelectorAll('[data-f]').forEach(function (n) { n.addEventListener('input', onField); });
 
   pName.addEventListener('input', function () {
@@ -956,22 +1105,60 @@
     refreshLists();
   });
 
+  // Targets for colour and material edits: every selected object, or the one object shown.
+  function styleTargets() {
+    var list = selObjs();
+    if (!list.length && getSel()) list = [getSel()];
+    return list;
+  }
+
   pColor.addEventListener('input', function () {
-    var obj = getSel();
-    if (!obj) return;
+    var list = styleTargets();
+    if (!list.length) return;
     commit('color');
-    obj.color = pColor.value;
-    applyMaterial(obj);
+    list.forEach(function (o) { o.color = pColor.value; applyMaterial(o); });
   });
 
   function matInput(fn) {
     return function () {
-      var obj = getSel();
-      if (!obj) return;
+      var list = styleTargets();
+      if (!list.length) return;
       commit('mat');
-      fn(obj);
-      applyMaterial(obj);
+      list.forEach(function (o) { fn(o); applyMaterial(o); });
     };
+  }
+
+  // Colour palettes: one click sets the colour of the selected object(s).
+  function buildPalettes() {
+    var sel2 = $('palSel');
+    Object.keys(PALETTES).forEach(function (k) {
+      var op = document.createElement('option');
+      op.value = k;
+      op.textContent = PALETTES[k].label;
+      sel2.appendChild(op);
+    });
+    sel2.addEventListener('change', drawSwatches);
+    drawSwatches();
+    function drawSwatches() {
+      var box = $('swatches');
+      box.innerHTML = '';
+      PALETTES[sel2.value].colors.forEach(function (c) {
+        var b = document.createElement('button');
+        b.className = 'swatch';
+        b.style.background = c;
+        b.title = 'Set colour ' + c;
+        b.setAttribute('aria-label', 'Set colour ' + c);
+        b.addEventListener('click', function () {
+          var list = styleTargets();
+          if (!list.length) { setStatus('Select an object first.'); return; }
+          commit('color');
+          list.forEach(function (o) { o.color = c; applyMaterial(o); });
+          pColor.value = c;
+          setStatus('Colour set.');
+        });
+        box.appendChild(b);
+      });
+    }
   }
   mRough.addEventListener('input', matInput(function (o) { o.mat.rough = clamp(+mRough.value, 0, 1); }));
   mMetal.addEventListener('input', matInput(function (o) { o.mat.metal = clamp(+mMetal.value, 0, 1); }));
@@ -1044,36 +1231,97 @@
   $('btnUndo').addEventListener('click', undo);
   $('btnRedo').addEventListener('click', redo);
   $('btnDup').addEventListener('click', duplicateSelected);
-  function duplicateSelected() {
-    var obj = getSel();
-    if (!obj || exporting) return;
-    commit(null);
-    var copyKeys = deepCopy(obj.keys);
-    copyKeys.forEach(function (k) { k.p[0] += 1.2; });
-    var base = deepCopy(obj.base);
-    base.p[0] += 1.2;
-    var copy = addObject(obj.type, {
-      name: obj.name.slice(0, 18) + ' copy',
-      color: obj.color,
-      mat: deepCopy(obj.mat),
-      preset: obj.preset,
-      base: base,
-      keys: copyKeys
+  // Turns the given objects into plain data, with positions measured from their common centre.
+  function makeSpecs(list) {
+    var cx = 0, cz = 0;
+    list.forEach(function (o) { var t = transformAt(o, cur); cx += t.p[0]; cz += t.p[2]; });
+    cx /= Math.max(1, list.length);
+    cz /= Math.max(1, list.length);
+    return list.map(function (o) {
+      var b = deepCopy(o.base);
+      b.p[0] -= cx; b.p[2] -= cz;
+      var keys = deepCopy(o.keys);
+      keys.forEach(function (k) { k.p[0] -= cx; k.p[2] -= cz; });
+      return {
+        type: o.type, name: o.name, color: o.color, mat: deepCopy(o.mat),
+        preset: o.preset, base: b, keys: keys
+      };
     });
-    select(copy.id);
-    applyScene(cur);
-    setStatus('Duplicated.');
   }
+  // Adds specs back into the scene, with their common centre moved to (ax, az). Returns the new objects.
+  function placeSpecs(specs, ax, az) {
+    var made = [];
+    specs.forEach(function (s) {
+      var b = deepCopy(s.base);
+      b.p[0] += ax; b.p[2] += az;
+      var keys = deepCopy(s.keys);
+      keys.forEach(function (k) { k.p[0] += ax; k.p[2] += az; });
+      made.push(addObject(s.type, {
+        name: s.name, color: s.color, mat: deepCopy(s.mat),
+        preset: s.preset, base: b, keys: keys
+      }));
+    });
+    return made;
+  }
+  function selectNew(list) {
+    if (!list.length) return;
+    selMany = list.map(function (o) { return o.id; });
+    sel = selMany[selMany.length - 1];
+    refreshLists();
+    syncProps();
+  }
+
+  function duplicateSelected() {
+    var list = selObjs();
+    if (!list.length && getSel()) list = [getSel()];
+    if (!list.length || exporting) return;
+    commit(null);
+    var specs = makeSpecs(list);
+    var cx = 0, cz = 0;
+    list.forEach(function (o) { var t = transformAt(o, cur); cx += t.p[0]; cz += t.p[2]; });
+    cx /= list.length; cz /= list.length;
+    specs.forEach(function (s) { s.name = s.name.slice(0, 18) + ' copy'; });
+    var made = placeSpecs(specs, cx + 1.2, cz);
+    changed();
+    selectNew(made);
+    applyScene(cur);
+    setStatus(made.length === 1 ? 'Duplicated.' : made.length + ' objects duplicated.');
+  }
+
+  function copySelection() {
+    var list = selObjs();
+    if (!list.length && getSel()) list = [getSel()];
+    if (!list.length) { setStatus('Select an object to copy.'); return; }
+    clip = makeSpecs(list);
+    pasteCount = 0;
+    setStatus(clip.length === 1 ? 'Copied. Press Ctrl+V to paste.' : clip.length + ' objects copied. Press Ctrl+V to paste.');
+  }
+  function pasteClip() {
+    if (!clip || !clip.length || exporting) { setStatus('Nothing copied yet. Select an object and press Ctrl+C.'); return; }
+    commit(null);
+    var spot = defaultBase(objects.length).p;
+    pasteCount++;
+    var made = placeSpecs(clip, spot[0] + (pasteCount - 1) * 0.3, spot[2] + (pasteCount - 1) * 0.3);
+    changed();
+    selectNew(made);
+    setStatus(made.length === 1 ? 'Pasted.' : made.length + ' objects pasted.');
+  }
+
+  $('btnCopy').addEventListener('click', copySelection);
+  $('btnPaste').addEventListener('click', pasteClip);
+  $('btnSelAll').addEventListener('click', selectAll);
+  $('chkMulti').addEventListener('change', function () { multiMode = this.checked; });
 
   $('btnDel').addEventListener('click', deleteSelected);
   function deleteSelected() {
-    var obj = getSel();
-    if (!obj || exporting) return;
+    var list = selObjs();
+    if (!list.length && getSel()) list = [getSel()];
+    if (!list.length || exporting) return;
     commit(null);
-    removeObject(obj);
+    list.forEach(function (o) { removeObject(o); });
     changed();
     syncProps();
-    setStatus('Deleted. Undo brings it back.');
+    setStatus((list.length === 1 ? 'Deleted.' : list.length + ' objects deleted.') + ' Undo brings them back.');
   }
 
   function addShape(type) {
@@ -1155,6 +1403,7 @@
 
   // ---------- transport ----------
   btnPlay.addEventListener('click', function () { if (!exporting) setPlaying(!playing); });
+  $('btnPreview').addEventListener('click', function () { startPreview(); });
   $('btnStop').addEventListener('click', function () {
     if (exporting) return;
     setPlaying(false);
@@ -1214,12 +1463,99 @@
     if (mod && !e.altKey && (e.key === 'z' || e.key === 'Z') && !e.shiftKey && tag !== 'INPUT') { e.preventDefault(); undo(); return; }
     if (mod && !e.altKey && ((e.key === 'y' || e.key === 'Y') || ((e.key === 'z' || e.key === 'Z') && e.shiftKey)) && tag !== 'INPUT') { e.preventDefault(); redo(); return; }
     if (mod && (e.key === 'd' || e.key === 'D') && tag !== 'INPUT') { e.preventDefault(); duplicateSelected(); return; }
+    if (mod && (e.key === 'c' || e.key === 'C') && tag !== 'INPUT' && tag !== 'SELECT' && tag !== 'TEXTAREA') { if (selObjs().length) { e.preventDefault(); copySelection(); } return; }
+    if (mod && (e.key === 'v' || e.key === 'V') && tag !== 'INPUT' && tag !== 'SELECT' && tag !== 'TEXTAREA') { if (clip && !exporting) { e.preventDefault(); pasteClip(); } return; }
+    if (mod && (e.key === 'a' || e.key === 'A') && tag !== 'INPUT' && tag !== 'SELECT' && tag !== 'TEXTAREA') { e.preventDefault(); selectAll(); return; }
     if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
+    if (mod) return;
     if (e.code === 'Space') { e.preventDefault(); if (!exporting) setPlaying(!playing); }
     if (e.key === 'ArrowLeft') { e.preventDefault(); stepFrame(-1); }
     if (e.key === 'ArrowRight') { e.preventDefault(); stepFrame(1); }
-    if ((e.key === 'Delete' || e.key === 'Backspace') && getSel()) { e.preventDefault(); deleteSelected(); }
+    if ((e.key === 'Delete' || e.key === 'Backspace') && selObjs().length) { e.preventDefault(); deleteSelected(); }
+    if (e.key === 'Escape') { select(null); }
   });
+
+  // ---------- My library (saved in this browser, works offline) ----------
+  function readLib() {
+    try {
+      var v = JSON.parse(localStorage.getItem(LIB_KEY) || '[]');
+      return Array.isArray(v) ? v : [];
+    } catch (err) { return []; }
+  }
+  function writeLib(list) {
+    try { localStorage.setItem(LIB_KEY, JSON.stringify(list)); return true; } catch (err) { return false; }
+  }
+
+  function renderLibrary() {
+    var box = $('libList');
+    box.innerHTML = '';
+    var list = readLib();
+    if (!list.length) {
+      var note = document.createElement('p');
+      note.className = 'empty-note';
+      note.textContent = 'Nothing saved yet. Select objects, give them a name, then tap Save.';
+      box.appendChild(note);
+      return;
+    }
+    list.forEach(function (entry, idx) {
+      var row = document.createElement('div');
+      row.className = 'librow';
+      var add = document.createElement('button');
+      add.className = 'libadd';
+      var count = (entry.items || []).length;
+      add.textContent = (entry.name || 'Saved') + ' (' + count + ')';
+      add.title = 'Add to the scene';
+      add.addEventListener('click', function () { addFromLibrary(idx); });
+      var del = document.createElement('button');
+      del.className = 'libdel';
+      del.textContent = 'Remove';
+      del.title = 'Remove this from My library';
+      del.addEventListener('click', function () { removeFromLibrary(idx); });
+      row.appendChild(add);
+      row.appendChild(del);
+      box.appendChild(row);
+    });
+  }
+
+  function saveSelectionToLibrary() {
+    var list = selObjs();
+    if (!list.length && getSel()) list = [getSel()];
+    if (!list.length) { setStatus('Select one or more objects to save.'); return; }
+    var all = readLib();
+    var name = $('libName').value.trim().slice(0, 30) || ('Saved ' + (all.length + 1));
+    all.push({ name: name, items: makeSpecs(list), saved: new Date().toISOString() });
+    if (!writeLib(all)) { setStatus('This browser would not save it. Check that site storage is allowed.', 6000); return; }
+    $('libName').value = '';
+    renderLibrary();
+    setStatus('Saved "' + name + '" to My library.');
+  }
+
+  function addFromLibrary(idx) {
+    if (exporting) return;
+    var entry = readLib()[idx];
+    if (!entry || !Array.isArray(entry.items)) { setStatus('That saved item could not be found.'); renderLibrary(); return; }
+    var specs = normState({ objects: entry.items }).objects;
+    if (!specs.length) { setStatus('That saved item has nothing in it.'); return; }
+    commit(null);
+    var spot = defaultBase(objects.length).p;
+    var made = placeSpecs(specs, spot[0], spot[2]);
+    changed();
+    selectNew(made);
+    setStatus('Added "' + (entry.name || 'saved item') + '" to the scene.');
+  }
+
+  function removeFromLibrary(idx) {
+    var all = readLib();
+    var entry = all[idx];
+    if (!entry) return;
+    if (!window.confirm('Remove "' + (entry.name || 'this item') + '" from My library? This cannot be undone.')) return;
+    all.splice(idx, 1);
+    if (!writeLib(all)) { setStatus('Could not update My library in this browser.', 6000); return; }
+    renderLibrary();
+    setStatus('Removed from My library.');
+  }
+
+  $('btnLibSave').addEventListener('click', saveSelectionToLibrary);
 
   // ---------- save, open and restore ----------
   function serialize() {
@@ -1352,6 +1688,8 @@
     if (!canvas.captureStream) { setStatus('Video export needs a browser that can record the canvas.', 6000); return; }
     var mime = pickMime();
     if (!mime) { setStatus('Video export is not supported in this browser.', 6000); return; }
+    // A preview may still be running: stop it so the export starts clean from the first frame.
+    if (previewing) { playing = false; endPreview(); }
 
     var portrait = fmtSel.value === 'portrait';
     var W = portrait ? 1080 : 1920;
@@ -1423,8 +1761,48 @@
     lastExport: null,
     isExporting: function () { return exporting; }
   };
+  window.studio.selectMany = function (ids) {
+    selMany = ids.slice();
+    sel = selMany.length ? selMany[selMany.length - 1] : null;
+    refreshLists();
+    syncProps();
+  };
+  window.studio.selected = function () { return selMany.slice(); };
+  window.studio.selectAll = selectAll;
+  window.studio.copy = copySelection;
+  window.studio.paste = pasteClip;
+  window.studio.deleteSelected = deleteSelected;
+  window.studio.library = function () { return readLib(); };
+  window.studio.saveLibrary = function (name, ids) {
+    $('libName').value = name || '';
+    selMany = ids.slice();
+    sel = selMany[selMany.length - 1];
+    saveSelectionToLibrary();
+    return readLib().length;
+  };
+  window.studio.addLibrary = function (idx) { addFromLibrary(idx); return objects.length; };
+  window.studio.removeLibrary = function (idx) {
+    var real = window.confirm;
+    window.confirm = function () { return true; };
+    try { removeFromLibrary(idx); } finally { window.confirm = real; }
+    return readLib().length;
+  };
+  window.studio.setSnap = function (on, step) {
+    $('chkSnap').checked = !!on;
+    $('snapStep').value = String(step);
+  };
+  window.studio.startPreview = startPreview;
+  window.studio.stopPreview = function () { setPlaying(false); };
+  window.studio.isPreviewing = function () { return previewing; };
+  window.studio.isPlaying = function () { return playing; };
+  window.studio.objectPos = function (id) {
+    var o = objById(id);
+    return o ? transformAt(o, cur).p.slice() : null;
+  };
 
+  buildPalettes();
   buildLibrary();
+  renderLibrary();
   addObject('character', { name: 'Person 1', preset: 'walk' });
   applyLights();
   syncLightsUI();
