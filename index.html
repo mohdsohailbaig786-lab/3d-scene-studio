@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>3D Scene Studio</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="app">
+  <header class="top">
+    <h1>3D Scene Studio</h1>
+    <div class="top-actions">
+      <button id="btnSave">Save scene</button>
+      <button id="btnLoad">Open scene</button>
+      <input type="file" id="fileLoad" accept="application/json,.json" hidden>
+    </div>
+  </header>
+
+  <aside id="left" class="panel">
+    <h2>Add</h2>
+    <div class="grid2">
+      <button data-add="cube">Cube</button>
+      <button data-add="sphere">Sphere</button>
+      <button data-add="cone">Cone</button>
+      <button data-add="torus">Torus</button>
+      <button data-add="cylinder">Cylinder</button>
+      <button data-add="character">Character</button>
+    </div>
+    <h2>Scene</h2>
+    <div id="objList"></div>
+    <h2>Export video</h2>
+    <select id="fmt" aria-label="Video size">
+      <option value="portrait">Portrait 1080 x 1920</option>
+      <option value="landscape">Landscape 1920 x 1080</option>
+    </select>
+    <button id="btnExport" class="primary stack">Export WebM video</button>
+  </aside>
+
+  <main id="stage">
+    <div id="status" role="status"></div>
+  </main>
+
+  <aside id="right" class="panel">
+    <h2>Selected object</h2>
+    <p id="noSel" class="hint">Tap an object in the scene or in the list to edit it.</p>
+    <div id="objProps" hidden>
+      <label>Name
+        <input id="pName" type="text" maxlength="24">
+      </label>
+      <label>Colour
+        <input id="pColor" type="color" value="#ff7a59">
+      </label>
+      <fieldset>
+        <legend>Move</legend>
+        <label>X <output data-o="p0"></output>
+          <input type="range" data-f="p0" min="-8" max="8" step="0.05" value="0"></label>
+        <label>Y <output data-o="p1"></output>
+          <input type="range" data-f="p1" min="-2" max="8" step="0.05" value="0"></label>
+        <label>Z <output data-o="p2"></output>
+          <input type="range" data-f="p2" min="-8" max="8" step="0.05" value="0"></label>
+      </fieldset>
+      <fieldset>
+        <legend>Rotate (degrees)</legend>
+        <label>X <output data-o="r0"></output>
+          <input type="range" data-f="r0" min="-180" max="180" step="1" value="0"></label>
+        <label>Y <output data-o="r1"></output>
+          <input type="range" data-f="r1" min="-180" max="180" step="1" value="0"></label>
+        <label>Z <output data-o="r2"></output>
+          <input type="range" data-f="r2" min="-180" max="180" step="1" value="0"></label>
+      </fieldset>
+      <fieldset>
+        <legend>Size</legend>
+        <label>Width <output data-o="s0"></output>
+          <input type="range" data-f="s0" min="0.1" max="5" step="0.05" value="1"></label>
+        <label>Height <output data-o="s1"></output>
+          <input type="range" data-f="s1" min="0.1" max="5" step="0.05" value="1"></label>
+        <label>Depth <output data-o="s2"></output>
+          <input type="range" data-f="s2" min="0.1" max="5" step="0.05" value="1"></label>
+      </fieldset>
+      <div id="presetRow">
+        <label>Character action
+          <select id="pPreset">
+            <option value="none">None</option>
+            <option value="idle">Idle</option>
+            <option value="walk">Walk</option>
+            <option value="wave">Wave</option>
+            <option value="jump">Jump</option>
+            <option value="spin">Spin</option>
+          </select>
+        </label>
+      </div>
+      <label>Easing to next key
+        <select id="pEase">
+          <option value="linear">Linear</option>
+          <option value="ease">Ease</option>
+          <option value="bounce">Bounce</option>
+          <option value="elastic">Elastic</option>
+          <option value="overshoot">Overshoot</option>
+        </select>
+      </label>
+      <div class="grid2">
+        <button id="btnKey">Key here</button>
+        <button id="btnClearKeys">Clear keys</button>
+        <button id="btnDup">Duplicate</button>
+        <button id="btnDel">Delete</button>
+      </div>
+    </div>
+
+    <h2>Camera</h2>
+    <p class="hint">Camera keys take over the camera. Clear them to move the camera by dragging the scene.</p>
+    <div class="grid2">
+      <button id="btnCamKey">Key camera here</button>
+      <button id="btnCamClear">Clear camera keys</button>
+    </div>
+    <h2>Camera presets</h2>
+    <div class="stack-list">
+      <button data-cam="pan" class="stack">Pan</button>
+      <button data-cam="dolly" class="stack">Dolly zoom</button>
+      <button data-cam="orbit" class="stack">Orbit</button>
+    </div>
+  </aside>
+
+  <footer id="timeline">
+    <div class="transport">
+      <button id="btnPlay" class="primary">Play</button>
+      <button id="btnStop">Stop</button>
+      <label class="inline"><input type="checkbox" id="chkLoop" checked> Loop</label>
+      <label class="inline">Length (s)
+        <input type="number" id="dur" min="1" max="60" step="0.5" value="4"></label>
+      <span id="timeLbl">0.00 / 4.00 s</span>
+      <button id="btnKeyDel">Delete key at playhead</button>
+    </div>
+    <input type="range" id="scrub" min="0" max="4" step="0.01" value="0" aria-label="Playhead">
+    <div id="tracks"></div>
+  </footer>
+</div>
+
+<script src="vendor/three.min.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
