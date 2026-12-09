@@ -213,6 +213,25 @@
             </div>
             <p class="hint">Joint values follow the pose. Moving a joint that has keys sets its key at the current frame.</p>
           </details>
+          <details class="sub" open>
+            <summary>Rig and bones</summary>
+            <div class="btnRow">
+              <button type="button" id="btnRigGen">Generate rig</button>
+              <button type="button" id="btnRigBind">Parent to bones (auto weights)</button>
+              <button type="button" id="btnRigUnbind">Clear parent</button>
+            </div>
+            <label>Bone name <input type="text" id="pBoneName" maxlength="24"></label>
+            <label>Move head: side (x) <input type="range" id="pBx" min="-0.5" max="0.5" step="0.01" value="0"></label>
+            <label>Move head: up or down (y) <input type="range" id="pBy" min="-0.5" max="0.5" step="0.01" value="0"></label>
+            <label>Move head: forward or back (z) <input type="range" id="pBz" min="-0.5" max="0.5" step="0.01" value="0"></label>
+            <label>Bone length <input type="range" id="pBLen" min="0.02" max="1.5" step="0.01" value="0.3"></label>
+            <label class="check"><input type="checkbox" id="pMirror"> Mirror across X (left and right move together)</label>
+            <div class="btnRow">
+              <button type="button" id="btnBoneMirror">Copy bone to other side</button>
+              <button type="button" id="btnRigReset">Reset pose</button>
+            </div>
+            <p class="hint">Green lines are bones, yellow dots are joints. Auto weights bind the body to nearby bones. Inverse kinematics is not included.</p>
+          </details>
         </div>
 
         <details class="sub" open>

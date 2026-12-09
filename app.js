@@ -104,6 +104,7 @@
     var box = new THREE.Box3().setFromObject(g);
     var dy = -box.min.y;
     g.children.forEach(function (c) { c.position.y += dy; });
+    return dy;
   }
   function shadowify(g) {
     g.traverse(function (c) {
@@ -112,9 +113,9 @@
   }
 
   // ---------- human character: joints, clothes and poses ----------
-  var JOINTS = ['spine', 'neck', 'head', 'shL', 'elL', 'wrL', 'shR', 'elR', 'wrR', 'hipL', 'knL', 'anL', 'hipR', 'knR', 'anR'];
+  var JOINTS = ['hips', 'spine', 'chest', 'neck', 'head', 'shL', 'elL', 'wrL', 'shR', 'elR', 'wrR', 'hipL', 'knL', 'anL', 'hipR', 'knR', 'anR'];
   var JOINT_LABELS = {
-    spine: 'Torso bend', neck: 'Neck', head: 'Head',
+    hips: 'Hips', spine: 'Spine', chest: 'Chest', neck: 'Neck', head: 'Head',
     shL: 'Left shoulder', elL: 'Left elbow', wrL: 'Left wrist',
     shR: 'Right shoulder', elR: 'Right elbow', wrR: 'Right wrist',
     hipL: 'Left hip', knL: 'Left knee', anL: 'Left ankle',
@@ -156,6 +157,201 @@
     add(head, new THREE.SphereGeometry(0.016, 16, 12), lip, 0, 0.052, 0.12).scale.set(1.9, 0.55, 0.5);
   }
 
+  // ---------- rig: bones, automatic weights and skinning ----------
+  // Each joint is a bone. A bone runs from its joint to the next joint (or a short default for the hands and feet).
+  var MIRROR_OF = function (j) { return /L$/.test(j) ? j.slice(0, -1) + 'R' : (/R$/.test(j) ? j.slice(0, -1) + 'L' : null); };
+  var BONE_CHILD = { hips: 'spine', spine: 'chest', chest: 'neck', neck: 'head', shL: 'elL', elL: 'wrL', shR: 'elR', elR: 'wrR', hipL: 'knL', knL: 'anL', hipR: 'knR', knR: 'anR' };
+  // bones with no child: direction in the joint's own frame, and default length
+  var BONE_LEAF = { head: [0, 1, 0, 0.25], wrL: [0, -1, 0, 0.12], wrR: [0, -1, 0, 0.12], anL: [0, -0.3, 1, 0.15], anR: [0, -0.3, 1, 0.15] };
+  function boneEntry(obj, j) { var b = obj && obj.rig && obj.rig.bones; return (b && b[j]) || {}; }
+  function boneLabel(obj, j) { return boneEntry(obj, j).label || JOINT_LABELS[j]; }
+  function rigOff(obj, j) { var o = boneEntry(obj, j).off; return o ? o : [0, 0, 0]; }
+  // Tail of a bone in its joint's own frame.
+  function boneTail(obj, j, J) {
+    var e = boneEntry(obj, j);
+    var child = BONE_CHILD[j] ? J[BONE_CHILD[j]] : null;
+    var d = child ? child.position.clone() : new THREE.Vector3(BONE_LEAF[j][0], BONE_LEAF[j][1], BONE_LEAF[j][2]);
+    if (d.lengthSq() < 1e-8) d.set(0, 1, 0);
+    if (!child || typeof e.len === 'number') {
+      d.normalize().multiplyScalar(typeof e.len === 'number' ? e.len : BONE_LEAF[j][3]);
+    }
+    return d;
+  }
+  function boneLen(obj, j) { return boneTail(obj, j, obj.group.userData.joints).length(); }
+  function segDist2(px, py, pz, a, b) {
+    var abx = b.x - a.x, aby = b.y - a.y, abz = b.z - a.z;
+    var apx = px - a.x, apy = py - a.y, apz = pz - a.z;
+    var l2 = abx * abx + aby * aby + abz * abz;
+    var t = l2 > 1e-12 ? clamp((apx * abx + apy * aby + apz * abz) / l2, 0, 1) : 0;
+    var dx = apx - abx * t, dy = apy - aby * t, dz = apz - abz * t;
+    return dx * dx + dy * dy + dz * dz;
+  }
+  // Parent with automatic weights: each body piece becomes part of one skinned body. Every vertex follows the four bones nearest to it.
+  function bindSkin(obj) {
+    var g = obj.group, J = g.userData.joints;
+    g.updateMatrixWorld(true);
+    var gInv = new THREE.Matrix4().copy(g.matrixWorld).invert();
+    var bones = JOINTS.map(function (j) {
+      var rest = new THREE.Matrix4().multiplyMatrices(gInv, J[j].matrixWorld);
+      return {
+        name: j, J: J[j], invRest: rest.clone().invert(),
+        a: new THREE.Vector3().applyMatrix4(rest),
+        b: boneTail(obj, j, J).applyMatrix4(rest)
+      };
+    });
+    var pieces = [];
+    g.traverse(function (c) { if (c.isMesh && c.geometry && c.geometry.attributes.position) pieces.push(c); });
+    var meshes = [];
+    var d2 = new Float64Array(bones.length);
+    pieces.forEach(function (m) {
+      m.updateMatrixWorld(true);
+      var geo = m.geometry.clone();
+      geo.applyMatrix4(new THREE.Matrix4().multiplyMatrices(gInv, m.matrixWorld));
+      if (!geo.attributes.normal) geo.computeVertexNormals();
+      m.geometry = geo;
+      m.position.set(0, 0, 0);
+      m.quaternion.identity();
+      m.scale.set(1, 1, 1);
+      if (m.parent !== g) g.add(m);
+      m.frustumCulled = false;
+      var P = geo.attributes.position, V = P.count;
+      var rp = Float32Array.from(P.array), rn = Float32Array.from(geo.attributes.normal.array);
+      var idx = new Uint8Array(4 * V), wt = new Float32Array(4 * V);
+      for (var v = 0; v < V; v++) {
+        var x = rp[3 * v], y = rp[3 * v + 1], z = rp[3 * v + 2];
+        for (var k = 0; k < bones.length; k++) d2[k] = segDist2(x, y, z, bones[k].a, bones[k].b);
+        // keep the four nearest bones, weighted by inverse squared distance
+        var ids = [0, 0, 0, 0], ds = [Infinity, Infinity, Infinity, Infinity];
+        for (k = 0; k < bones.length; k++) {
+          var dk = d2[k];
+          if (dk >= ds[3]) continue;
+          var p = 3;
+          while (p > 0 && ds[p - 1] > dk) { ds[p] = ds[p - 1]; ids[p] = ids[p - 1]; p--; }
+          ds[p] = dk; ids[p] = k;
+        }
+        var ws = [0, 0, 0, 0], sum = 0;
+        for (p = 0; p < 4; p++) { ws[p] = 1 / (ds[p] + 1e-4); sum += ws[p]; }
+        for (p = 0; p < 4; p++) { idx[4 * v + p] = ids[p]; wt[4 * v + p] = ws[p] / sum; }
+      }
+      meshes.push({ mesh: m, rp: rp, rn: rn, idx: idx, wt: wt });
+    });
+    g.userData.skin = { bones: bones, meshes: meshes };
+  }
+  // Each frame: move the body vertices by their bones' current positions, relative to the rest pose.
+  function skinUpdate(g) {
+    var S = g.userData.skin;
+    if (!S) return;
+    g.updateMatrixWorld(true);
+    var gInv = new THREE.Matrix4().copy(g.matrixWorld).invert();
+    var M = S.bones.map(function (b) {
+      return new THREE.Matrix4().multiplyMatrices(gInv, b.J.matrixWorld).multiply(b.invRest).elements;
+    });
+    S.meshes.forEach(function (s) {
+      var geo = s.mesh.geometry, pa = geo.attributes.position, na = geo.attributes.normal;
+      var P = pa.array, N = na.array, V = pa.count;
+      for (var v = 0; v < V; v++) {
+        var x = s.rp[3 * v], y = s.rp[3 * v + 1], z = s.rp[3 * v + 2];
+        var nx = s.rn[3 * v], ny = s.rn[3 * v + 1], nz = s.rn[3 * v + 2];
+        var px = 0, py = 0, pz = 0, qx = 0, qy = 0, qz = 0;
+        for (var k = 0; k < 4; k++) {
+          var w = s.wt[4 * v + k];
+          if (!w) continue;
+          var e = M[s.idx[4 * v + k]];
+          px += w * (e[0] * x + e[4] * y + e[8] * z + e[12]);
+          py += w * (e[1] * x + e[5] * y + e[9] * z + e[13]);
+          pz += w * (e[2] * x + e[6] * y + e[10] * z + e[14]);
+          qx += w * (e[0] * nx + e[4] * ny + e[8] * nz);
+          qy += w * (e[1] * nx + e[5] * ny + e[9] * nz);
+          qz += w * (e[2] * nx + e[6] * ny + e[10] * nz);
+        }
+        P[3 * v] = px; P[3 * v + 1] = py; P[3 * v + 2] = pz;
+        var l = Math.sqrt(qx * qx + qy * qy + qz * qz) || 1;
+        N[3 * v] = qx / l; N[3 * v + 1] = qy / l; N[3 * v + 2] = qz / l;
+      }
+      pa.needsUpdate = true;
+      na.needsUpdate = true;
+    });
+  }
+  // The visible rig: a green line for each bone and a yellow dot at each joint, drawn on top of the body.
+  function buildRigViz(obj) {
+    var g = obj.group, n = JOINTS.length;
+    var lg = new THREE.BufferGeometry();
+    lg.setAttribute('position', new THREE.BufferAttribute(new Float32Array(n * 6), 3));
+    var lines = new THREE.LineSegments(lg, new THREE.LineBasicMaterial({ color: 0x38d9a9, depthTest: false, transparent: true }));
+    var pg = new THREE.BufferGeometry();
+    pg.setAttribute('position', new THREE.BufferAttribute(new Float32Array(n * 3), 3));
+    var dots = new THREE.Points(pg, new THREE.PointsMaterial({ color: 0xffd166, size: 5, sizeAttenuation: false, depthTest: false, transparent: true }));
+    lines.renderOrder = 999; dots.renderOrder = 1000;
+    lines.frustumCulled = false; dots.frustumCulled = false;
+    var viz = new THREE.Group();
+    viz.add(lines);
+    viz.add(dots);
+    g.add(viz);
+    g.userData.rigViz = viz;
+    updateRigViz(obj);
+  }
+  function updateRigViz(obj) {
+    var g = obj.group, viz = g.userData.rigViz, J = g.userData.joints;
+    if (!viz || !J) return;
+    g.updateMatrixWorld(true);
+    var gInv = new THREE.Matrix4().copy(g.matrixWorld).invert();
+    var lp = viz.children[0].geometry.attributes.position, pp = viz.children[1].geometry.attributes.position;
+    JOINTS.forEach(function (j, k) {
+      var M = new THREE.Matrix4().multiplyMatrices(gInv, J[j].matrixWorld);
+      var a = new THREE.Vector3().applyMatrix4(M), b = boneTail(obj, j, J).applyMatrix4(M);
+      lp.setXYZ(2 * k, a.x, a.y, a.z);
+      lp.setXYZ(2 * k + 1, b.x, b.y, b.z);
+      pp.setXYZ(k, a.x, a.y, a.z);
+    });
+    lp.needsUpdate = true;
+    pp.needsUpdate = true;
+  }
+  function normRig(r) {
+    r = r || {};
+    var out = { on: !!r.on, bound: !!r.bound, mirror: !!r.mirror, bones: {} };
+    if (r.bones && typeof r.bones === 'object') {
+      JOINTS.forEach(function (j) {
+        var b = r.bones[j];
+        if (!b || typeof b !== 'object') return;
+        var e = {};
+        if (typeof b.label === 'string' && b.label.trim()) e.label = b.label.trim().slice(0, 24);
+        if (Array.isArray(b.off) && b.off.length === 3) e.off = b.off.map(function (v) { return clamp(num(v, 0), -0.5, 0.5); });
+        if (b.len !== null && b.len !== undefined && isFinite(Number(b.len))) e.len = clamp(Number(b.len), 0.02, 1.5);
+        out.bones[j] = e;
+      });
+    }
+    return out;
+  }
+  // Sets a bone's head offset, length or name. With mirror on, the other side gets the matching change.
+  function setBone(obj, j, patch) {
+    var e = obj.rig.bones[j] || (obj.rig.bones[j] = {});
+    var mj = MIRROR_OF(j);
+    if (patch.label !== undefined) {
+      var lbl = String(patch.label).trim().slice(0, 24);
+      if (lbl) e.label = lbl; else delete e.label;
+    }
+    if (patch.off) e.off = patch.off.map(function (v) { return clamp(num(v, 0), -0.5, 0.5); });
+    if (patch.len !== undefined) {
+      if (patch.len === null) delete e.len; else e.len = clamp(num(patch.len, 0.2), 0.02, 1.5);
+    }
+    if (obj.rig.mirror && mj && (patch.off || patch.len !== undefined)) {
+      var c = obj.rig.bones[mj] || (obj.rig.bones[mj] = {});
+      if (patch.off) c.off = [-e.off[0], e.off[1], e.off[2]];
+      if (patch.len === null) delete c.len;
+      else if (typeof e.len === 'number') c.len = e.len;
+    }
+  }
+  // Copies this bone's position and length onto the other side, mirrored across X.
+  function mirrorBone(obj, j) {
+    var mj = MIRROR_OF(j);
+    if (!mj) return false;
+    var src = boneEntry(obj, j), c = obj.rig.bones[mj] || (obj.rig.bones[mj] = {});
+    var off = src.off || [0, 0, 0];
+    c.off = [-off[0], off[1], off[2]];
+    if (typeof src.len === 'number') c.len = src.len; else delete c.len;
+    return true;
+  }
+
   function buildPerson(g, main, obj) {
     var look = (obj && obj.look) || DEFAULT_LOOK;
     var anime = look.style === 'anime';
@@ -174,13 +370,16 @@
     var J = {};
     function joint(name, x, y, z, parent) {
       var p = new THREE.Group();
-      p.position.set(x, y, z);
+      var off = rigOff(obj, name);
+      p.position.set(x + off[0], y + off[1], z + off[2]);
       (parent || g).add(p);
       J[name] = p;
       return p;
     }
     // torso: a smooth lathe, hips at the bottom, chest and shoulders at the top
-    var spine = joint('spine', 0, 1.0, 0);
+    var hips = joint('hips', 0, 0.95, 0);
+    var spine = joint('spine', 0, 0.05, 0, hips);
+    var chest = joint('chest', 0, 0.3, 0, spine);
     var torsoPts = [[0.001, 0], [0.13, 0], [0.14, 0.06], [0.125, 0.2], [0.15, 0.34], [0.16, 0.4], [0.13, 0.47], [0.075, 0.5], [0.001, 0.5]];
     var base = add(spine, lathe(torsoPts), layered ? shirt : main);
     base.scale.set(1, 1, 0.74);
@@ -216,7 +415,7 @@
       add(spine, new THREE.CylinderGeometry(0.16, 0.17, 0.12, 40), bottom, 0, 0.14, 0).scale.set(1, 1, 0.74);
     }
     // neck and head (head has skin, hair, eyes)
-    var neck = joint('neck', 0, 0.5, 0, spine);
+    var neck = joint('neck', 0, 0.2, 0, chest);
     add(neck, capsule(0.05, 0.06), skin, 0, 0.04, 0);
     var head = joint('head', 0, 0.1, 0, neck);
     if (anime) {
@@ -232,7 +431,7 @@
     // arms: shoulder, elbow, wrist, hand with fingers and thumb
     [-1, 1].forEach(function (s) {
       var side = s < 0 ? 'L' : 'R';
-      var sh = joint('sh' + side, s * 0.2, 0.44, 0, spine);
+      var sh = joint('sh' + side, s * 0.2, 0.14, 0, chest);
       add(sh, capsule(0.052, 0.186), sleeve, 0, -0.145, 0);
       var el = joint('el' + side, 0, -0.29, 0, sh);
       add(el, capsule(0.045, 0.18), sleeve, 0, -0.135, 0);
@@ -247,7 +446,7 @@
     var legMat = (dress || school) ? skin : (kimono ? main : bottom);
     [-1, 1].forEach(function (s) {
       var side = s < 0 ? 'L' : 'R';
-      var hip = joint('hip' + side, s * 0.11, 0.95, 0, g);
+      var hip = joint('hip' + side, s * 0.11, 0, 0, hips);
       add(hip, capsule(0.085, 0.28), legMat, 0, -0.225, 0);
       var kn = joint('kn' + side, 0, -0.45, 0, hip);
       add(kn, capsule(0.065, 0.3), legMat, 0, -0.215, 0);
@@ -486,7 +685,10 @@
     g.userData.main = main;
     LIB[obj.type].build(g, main, obj);
     ground(g);
+    obj.group = g;
+    if (obj.type === 'character' && obj.rig && obj.rig.bound) bindSkin(obj);
     shadowify(g);
+    if (obj.type === 'character' && obj.rig && obj.rig.on) buildRigViz(obj);
     obj.group = g;
     applyMaterial(obj);
     scene.add(g);
@@ -559,6 +761,7 @@
       obj.look = normLook(opts.look);
       obj.tweaks = normTweaks(opts.tweaks);
       obj.jkeys = normJKeys(opts.jkeys);
+      obj.rig = normRig(opts.rig);
     }
     if (obj.id >= nextId) nextId = obj.id + 1;
     objects.push(obj);
@@ -707,6 +910,8 @@
     });
     g.position.y += p.dy;
     g.rotation.y += p.yaw;
+    skinUpdate(g);
+    updateRigViz(obj);
   }
   function jointKeyFrames(obj) {
     var seen = {};
@@ -958,7 +1163,7 @@
         return {
           id: o.id, type: o.type, name: o.name, color: o.color, mat: deepCopy(o.mat),
           preset: o.preset, base: deepCopy(o.base), keys: deepCopy(o.keys),
-          look: deepCopy(o.look), tweaks: deepCopy(o.tweaks), jkeys: deepCopy(o.jkeys)
+          look: deepCopy(o.look), tweaks: deepCopy(o.tweaks), jkeys: deepCopy(o.jkeys), rig: deepCopy(o.rig)
         };
       })
     };
@@ -1405,6 +1610,7 @@
     pHair.value = obj.look.hair;
     var r = poseJoints(obj, cur).j[pJoint.value];
     jointSliders.forEach(function (inp, i) { inp.value = Math.round(r[i]); });
+    syncRigUI();
   }
   // A joint with keys is set by its key at this frame; otherwise the value is a tweak on top of the pose.
   function setJointRot(obj, joint, rot) {
@@ -1496,6 +1702,106 @@
   });
 
   $('btnKeyDel').addEventListener('click', removeKeyAtFrame);
+  // ---------- rig controls ----------
+  var pBoneName = $('pBoneName'), pBx = $('pBx'), pBy = $('pBy'), pBz = $('pBz'), pBLen = $('pBLen'), pMirror = $('pMirror');
+  var boneSliders = [pBx, pBy, pBz];
+  function syncRigUI() {
+    var obj = getSel();
+    if (!obj || obj.type !== 'character') return;
+    var j = pJoint.value;
+    if (JOINTS.indexOf(j) < 0) return;
+    var e = boneEntry(obj, j), off = e.off || [0, 0, 0];
+    var opt = pJoint.querySelector('option[value="' + j + '"]');
+    if (opt) opt.textContent = boneLabel(obj, j);
+    pBoneName.value = boneLabel(obj, j);
+    boneSliders.forEach(function (inp, i) { inp.value = off[i]; });
+    pBLen.value = clamp(boneLen(obj, j), 0.02, 1.5).toFixed(2);
+    pMirror.checked = !!obj.rig.mirror;
+  }
+  function rigTarget() {
+    var obj = getSel();
+    return obj && obj.type === 'character' ? obj : null;
+  }
+  boneSliders.forEach(function (inp, i) {
+    inp.addEventListener('input', function () {
+      var obj = rigTarget();
+      if (!obj) return;
+      commit('bone');
+      var j = pJoint.value, off = rigOff(obj, j).slice();
+      off[i] = Number(inp.value);
+      setBone(obj, j, { off: off });
+      rebuildObj(obj);
+    });
+  });
+  pBLen.addEventListener('input', function () {
+    var obj = rigTarget();
+    if (!obj) return;
+    commit('bone');
+    setBone(obj, pJoint.value, { len: Number(pBLen.value) });
+    rebuildObj(obj);
+  });
+  pBoneName.addEventListener('change', function () {
+    var obj = rigTarget();
+    if (!obj) return;
+    commit(null);
+    setBone(obj, pJoint.value, { label: pBoneName.value });
+    syncRigUI();
+    setStatus('Bone renamed.');
+  });
+  pMirror.addEventListener('change', function () {
+    var obj = rigTarget();
+    if (!obj) return;
+    commit(null);
+    obj.rig.mirror = pMirror.checked;
+    setStatus(pMirror.checked ? 'Mirror on: changes to a left bone also change the right one.' : 'Mirror off.');
+  });
+  $('btnRigGen').addEventListener('click', function () {
+    var obj = rigTarget();
+    if (!obj) return;
+    commit(null);
+    obj.rig.on = true;
+    rebuildObj(obj);
+    syncCharUI();
+    setStatus('Rig is on: green bone lines and yellow joint dots. Pose a bone with the Joint sliders. Inverse kinematics is not included.');
+  });
+  $('btnRigBind').addEventListener('click', function () {
+    var obj = rigTarget();
+    if (!obj) return;
+    commit(null);
+    obj.rig.bound = true;
+    rebuildObj(obj);
+    setStatus('Body parented to the bones with automatic weights.');
+  });
+  $('btnRigUnbind').addEventListener('click', function () {
+    var obj = rigTarget();
+    if (!obj) return;
+    commit(null);
+    obj.rig.bound = false;
+    rebuildObj(obj);
+    setStatus('Parent cleared. Body parts are back on their joints.');
+  });
+  $('btnBoneMirror').addEventListener('click', function () {
+    var obj = rigTarget();
+    if (!obj) return;
+    if (!MIRROR_OF(pJoint.value)) { setStatus('This bone has no other side.'); return; }
+    commit(null);
+    mirrorBone(obj, pJoint.value);
+    rebuildObj(obj);
+    syncRigUI();
+    setStatus('Bone copied to the other side, mirrored.');
+  });
+  $('btnRigReset').addEventListener('click', function () {
+    var obj = rigTarget();
+    if (!obj) return;
+    commit(null);
+    obj.tweaks = {};
+    obj.jkeys = {};
+    applyScene(cur);
+    buildTracks();
+    syncCharUI();
+    setStatus('Pose reset: every joint is back to the pose.');
+  });
+
   function removeKeyAtFrame() {
     var keys = null;
     if (sel === 'cam') keys = camKeys;
@@ -1540,7 +1846,7 @@
       return {
         type: o.type, name: o.name, color: o.color, mat: deepCopy(o.mat),
         preset: o.preset, base: b, keys: keys,
-        look: deepCopy(o.look), tweaks: deepCopy(o.tweaks), jkeys: deepCopy(o.jkeys)
+        look: deepCopy(o.look), tweaks: deepCopy(o.tweaks), jkeys: deepCopy(o.jkeys), rig: deepCopy(o.rig)
       };
     });
   }
@@ -1555,7 +1861,7 @@
       made.push(addObject(s.type, {
         name: s.name, color: s.color, mat: deepCopy(s.mat),
         preset: s.preset, base: b, keys: keys,
-        look: deepCopy(s.look), tweaks: deepCopy(s.tweaks), jkeys: deepCopy(s.jkeys)
+        look: deepCopy(s.look), tweaks: deepCopy(s.tweaks), jkeys: deepCopy(s.jkeys), rig: deepCopy(s.rig)
       }));
     });
     return made;
@@ -1918,7 +2224,8 @@
         keys: normKeys(od.keys, false),
         look: od.type === 'character' ? normLook(od.look) : undefined,
         tweaks: od.type === 'character' ? normTweaks(od.tweaks) : undefined,
-        jkeys: od.type === 'character' ? normJKeys(od.jkeys) : undefined
+        jkeys: od.type === 'character' ? normJKeys(od.jkeys) : undefined,
+        rig: od.type === 'character' ? normRig(od.rig) : undefined
       });
     });
     return st;
@@ -1936,7 +2243,7 @@
       addObject(o.type, {
         id: o.id || null, name: o.name, color: o.color, mat: o.mat,
         preset: o.preset, base: o.base, keys: o.keys,
-        look: o.look, tweaks: o.tweaks, jkeys: o.jkeys
+        look: o.look, tweaks: o.tweaks, jkeys: o.jkeys, rig: o.rig
       });
     });
     cur = clamp(cur, 0, N());
@@ -2147,6 +2454,82 @@
     return true;
   };
   window.studio.jointNames = function () { return JOINTS.slice(); };
+
+  // test hooks for rig checks
+  window.studio.generateRig = function (id) {
+    var o = objById(id);
+    if (!o || o.type !== 'character') return false;
+    commit(null); o.rig.on = true; rebuildObj(o); return true;
+  };
+  window.studio.bindRig = function (id, on) {
+    var o = objById(id);
+    if (!o || o.type !== 'character') return false;
+    commit(null); o.rig.bound = !!on; rebuildObj(o); return true;
+  };
+  window.studio.setBone = function (id, joint, patch) {
+    var o = objById(id);
+    if (!o || o.type !== 'character' || JOINTS.indexOf(joint) < 0) return false;
+    commit(null); setBone(o, joint, patch || {}); rebuildObj(o); return true;
+  };
+  window.studio.mirrorBone = function (id, joint) {
+    var o = objById(id);
+    if (!o || o.type !== 'character' || !mirrorBone(o, joint)) return false;
+    commit(null); rebuildObj(o); return true;
+  };
+  window.studio.setMirror = function (id, on) {
+    var o = objById(id);
+    if (!o || o.type !== 'character') return false;
+    commit(null); o.rig.mirror = !!on; return true;
+  };
+  window.studio.bone = function (id, joint) {
+    var o = objById(id);
+    if (!o || JOINTS.indexOf(joint) < 0) return null;
+    return { label: boneLabel(o, joint), off: rigOff(o, joint).slice(), len: boneLen(o, joint), mirror: !!o.rig.mirror };
+  };
+  window.studio.rigInfo = function (id) {
+    var o = objById(id);
+    if (!o || o.type !== 'character') return null;
+    var S = o.group.userData.skin, out = { on: !!o.rig.on, bound: !!o.rig.bound, viz: !!o.group.userData.rigViz, skinned: !!S, meshes: 0, vertices: 0, maxInfluence: 0, maxWeightErr: 0 };
+    if (S) {
+      out.meshes = S.meshes.length;
+      S.meshes.forEach(function (m) {
+        var V = m.wt.length / 4;
+        out.vertices += V;
+        for (var v = 0; v < V; v++) {
+          var sum = 0, n = 0;
+          for (var k = 0; k < 4; k++) { var w = m.wt[4 * v + k]; sum += w; if (w > 0) n++; }
+          out.maxInfluence = Math.max(out.maxInfluence, n);
+          out.maxWeightErr = Math.max(out.maxWeightErr, Math.abs(sum - 1));
+        }
+      });
+    }
+    return out;
+  };
+  window.studio.skinChecksum = function (id) {
+    var o = objById(id);
+    var S = o && o.group.userData.skin;
+    if (!S) return 0;
+    var t = 0;
+    S.meshes.forEach(function (m) { var a = m.mesh.geometry.attributes.position.array; for (var i = 0; i < a.length; i++) t += a[i]; });
+    return t;
+  };
+  window.studio.bodyBox = function (id) {
+    var o = objById(id);
+    if (!o) return null;
+    var g = o.group, v = g.userData.rigViz, was = v ? v.visible : false;
+    if (v) v.visible = false;
+    g.updateMatrixWorld(true);
+    var b = new THREE.Box3().setFromObject(g);
+    if (v) v.visible = was;
+    return [b.min.x, b.min.y, b.min.z, b.max.x, b.max.y, b.max.z];
+  };
+  window.studio.jointWorld = function (id, joint) {
+    var o = objById(id);
+    if (!o || JOINTS.indexOf(joint) < 0) return null;
+    o.group.updateMatrixWorld(true);
+    var v = new THREE.Vector3().setFromMatrixPosition(o.group.userData.joints[joint].matrixWorld);
+    return [v.x, v.y, v.z];
+  };
 
   buildPalettes();
   buildLibrary();
